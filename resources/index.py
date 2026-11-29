@@ -3,6 +3,7 @@ from pyscript import when
 from resources import lazyload
 
 from magloop_vna import main
+from magloop_vna.dataclasses_SAA2 import SweepData
 
 # The buttons must exist before the handlers are registered with @when.
 lazyload.load("div#page_vna", "./resources/page_vna.html")
@@ -45,6 +46,11 @@ async def select_serial(event) -> None:
 
 
 main.main()
+
+hexload = "00 00 00 40 00 00 00 00 00 92 07 9A 80 F3 BC 12 6D 62 FF FF 43 D9 00 00 00 00 00 00 00 00 00 00"
+payload = bytes.fromhex(hexload)
+sd = SweepData.factory(payload=payload)
+print(sd)
 document.getElementById("output").innerText = "magloop_vna.main.main() executed"
 
 loading = document.getElementById("loading")

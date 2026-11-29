@@ -7,3 +7,4 @@ __pycache__/
 magloop_vna.egg-info/*
 uv.lock
 **/*_gitignore*
+src/magloop_vna/dataclasses_SAA2/
