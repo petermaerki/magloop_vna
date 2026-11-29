@@ -1,0 +1,96 @@
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
+
+[project]
+name = "magloop-vna"
+version = "0.1.0"
+description = "A simplified VnaSaver for magloop users"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "maerki" }]
+dependencies = [
+    "scipy>=1.14.1",
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "mypy",
+    "ruff",
+]
+
+[tool.pdm]
+version = "0.0.1"
+distribution = true
+
+[tool.pdm.build]
+package-dir = "src"
+includes = [
+    "src/",
+]
+excludes = [
+    "**/*.svg",
+    "**/*.jpg",
+    "**/*.jpeg",
+    "**/*.png",
+    "**/*.md",
+    "**/*.s1p",
+    "**/*.html",
+]
+source-includes = [
+    "README.md"
+]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py313"
+# All paths are relative to the project root, which is the directory containing the pyproject.toml.
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle errors
+    "W",  # pycodestyle warnings
+    "F",  # pyflakes
+    "I001", # isort
+    "B",  # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # line too long, handled by black
+    "B008",  # do not perform function calls in argument defaults
+    "C901",  # too complex
+    "W291",  # trailing whitespace
+    "D",     # enable docstring checks
+    "B027",  #  empty method in an abstract base class
+]
+
+[tool.ruff.lint.isort]
+case-sensitive = true
+combine-as-imports = true
+order-by-type = false
+section-order = [
+  "future",
+  "standard-library",
+  "third-party",
+  "first-party",
+  "local-folder",
+]
+
+[tool.mypy]
+files = ["src", "tests"]
+mypy_path = ["src"]
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = "scipy.*"
+ignore_missing_imports = true
