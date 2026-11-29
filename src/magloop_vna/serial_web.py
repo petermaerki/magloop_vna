@@ -11,8 +11,19 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from js import Object
-from pyodide.ffi import to_js
+try:
+    from js import Object
+    from pyodide.ffi import to_js
+except ImportError:
+    class Object:
+        @staticmethod
+        def fromEntries(entries: Any) -> Any:
+            return dict(entries)
+
+    def to_js(value: Any, **kwargs: Any) -> Any:
+        if isinstance(value, bytes):
+            return value
+        return value
 
 from .serial_log import SERIAL_LOG, SerialLog
 
@@ -23,6 +34,7 @@ class WebSerial:
         self._port = port
         self._log = serial_log
         self._rx: asyncio.Queue[bytes] = asyncio.Queue()
+        self._buffer = bytearray()
         self._reader: Any = None
         self._read_task: asyncio.Task[None] | None = None
 
@@ -46,9 +58,16 @@ class WebSerial:
         except Exception as e:  # noqa: BLE001 - for example: device unplugged
             self._log.comment(f"read error: {e}")
 
-    async def read(self) -> bytes:
-        """Wait for the next chunk of received data."""
-        return await self._rx.get()
+    async def read_exactly(self, size: int, timeout: float = 3.0) -> bytes:
+        """Wait for 'size' bytes. Raises TimeoutError if they do not arrive in time."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while len(self._buffer) < size:
+            chunk = await asyncio.wait_for(self._rx.get(), deadline - loop.time())
+            self._buffer += chunk
+        data = bytes(self._buffer[:size])
+        del self._buffer[:size]
+        return data
 
     async def write(self, data: bytes) -> None:
         writer = self._port.writable.getWriter()

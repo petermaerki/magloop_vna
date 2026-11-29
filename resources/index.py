@@ -5,6 +5,7 @@ from resources import lazyload
 from magloop_vna import main
 from magloop_vna.dataclasses_SAA2 import SweepData
 from magloop_vna.serial_web import WebSerial
+from magloop_vna.vna_init_web import run_init_sequence, run_sweep_sequence
 
 web_serial: WebSerial | None = None
 
@@ -34,34 +35,77 @@ def describe_port(port) -> str:
     return f"Serial port selected: USB {vendor_id:04x}:{product_id:04x} ({name})"
 
 
-@when("click", "#select_serial")
-async def select_serial(event) -> None:
+async def open_port() -> bool:
+    """Let the user select a serial port and open it. Returns True on success."""
+    global web_serial
     serial = getattr(window.navigator, "serial", None)
     if serial is None:
-        set_serial_output("Web Serial is not supported by this browser. Use Chrome or Edge.")
-        return
+        set_serial_output(
+            "Web Serial is not supported by this browser. Use Chrome or Edge."
+        )
+        return False
     try:
         port = await serial.requestPort()
     except Exception as e:
         set_serial_output(f"No serial port selected: {e}")
-        return
+        return False
     set_serial_output(describe_port(port))
 
-    global web_serial
+    if web_serial is not None:
+        await web_serial.close()
     web_serial = WebSerial(port)
     try:
         await web_serial.open()
     except Exception as e:
+        web_serial = None
         set_serial_output(f"{describe_port(port)}. Could not open: {e}")
+        return False
+    set_serial_output(
+        f"{describe_port(port)}. Opened, traffic is logged to the console."
+    )
+    return True
+
+
+@when("click", "#select_serial")
+async def select_serial(event) -> None:
+    await open_port()
+
+
+@when("click", "#test_vna_init")
+async def test_vna_init(event) -> None:
+    if web_serial is None and not await open_port():
         return
-    set_serial_output(f"{describe_port(port)}. Opened, traffic is logged to the console.")
+    assert web_serial is not None
+    try:
+        answers = await run_init_sequence(web_serial)
+        sweep_payload = await run_sweep_sequence(web_serial)
+        sd = SweepData.factory(payload=sweep_payload)
+    except Exception as e:
+        set_serial_output(f"VNA init failed: {type(e).__name__}: {e}")
+        return
+    result = " | ".join(answer.hex(" ").upper() for answer in answers)
+    print(f"VNA init answers: {result}")
+    print(f"Sweep payload: {len(sweep_payload)} bytes")
+    print(repr(sd))
+    set_serial_output(
+        f"VNA init answers: {result}. "
+        f"Sweep payload received: {len(sweep_payload)} bytes\n"
+        f"{repr(sd)}"
+    )
+
 
 main.main()
 
-hexload = "00 00 00 40 00 00 00 00 00 92 07 9A 80 F3 BC 12 6D 62 FF FF 43 D9 00 00 00 00 00 00 00 00 00 00"
-payload = bytes.fromhex(hexload)
-sd = SweepData.factory(payload=payload)
-print(sd)
+
+def testxy():
+    hexload = "00 00 00 40 00 00 00 00 00 92 07 9A 80 F3 BC 12 6D 62 FF FF 43 D9 00 00 00 00 00 00 00 00 00 00"
+    payload = bytes.fromhex(hexload)
+    sd = SweepData.factory(payload=payload)
+    print(sd)
+
+
+testxy()
+
 document.getElementById("output").innerText = "magloop_vna.main.main() executed"
 
 loading = document.getElementById("loading")
