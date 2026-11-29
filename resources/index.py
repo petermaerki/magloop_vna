@@ -5,7 +5,7 @@ from magloop_vna import main
 
 lazyload.load("div#page_vna", "./resources/page_vna.html")
 
-main.main()
+main.main([])
 document.getElementById("output").innerText = "magloop_vna.main.main() executed"
 
 loading = document.getElementById("loading")

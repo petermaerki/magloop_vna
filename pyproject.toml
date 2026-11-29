@@ -14,6 +14,7 @@ dependencies = [
     "scipy>=1.14.1",
     "numpy>=1.26",
     "matplotlib>=3.8",
+    "NanoVNASaver@git+https://github.com/NanoVNA-Saver/nanovna-saver.git",
 ]
 
 [project.optional-dependencies]
@@ -92,5 +93,5 @@ mypy_path = ["src"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = "scipy.*"
+module = ["scipy.*", "NanoVNASaver.*"]
 ignore_missing_imports = true
