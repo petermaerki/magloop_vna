@@ -14,11 +14,16 @@ dependencies = [
     "scipy>=1.14.1",
     "numpy>=1.26",
     "matplotlib>=3.8",
-    "NanoVNASaver@git+https://github.com/NanoVNA-Saver/nanovna-saver.git",
+    "typer-slim>=0.12",
 ]
 
 [project.optional-dependencies]
+# Not installable in the browser (pyscript), only needed to talk to a real VNA.
+vna = [
+    "NanoVNASaver@git+https://github.com/NanoVNA-Saver/nanovna-saver.git",
+]
 dev = [
+    "magloop-vna[vna]",
     "pytest>=7.0",
     "mypy",
     "ruff",

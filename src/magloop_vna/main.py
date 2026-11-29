@@ -2,24 +2,13 @@
 
 from __future__ import annotations
 
-import argparse
 import sys
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import Annotated, TYPE_CHECKING
+
+import typer
 
 if TYPE_CHECKING:
     from NanoVNASaver.Hardware.VNA import VNA
-
-
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "-a",
-        "--auto-connect",
-        action="store_true",
-        help="Auto connect if one device detected",
-    )
-    return parser.parse_args(argv)
 
 
 def auto_connect() -> VNA | None:
@@ -29,7 +18,10 @@ def auto_connect() -> VNA | None:
 
     interfaces = get_interfaces()
     if len(interfaces) != 1:
-        print(f"Auto connect: expected exactly one VNA, found {len(interfaces)}", file=sys.stderr)
+        print(
+            f"Auto connect: expected exactly one VNA, found {len(interfaces)}",
+            file=sys.stderr,
+        )
         return None
 
     interface = interfaces[0]
@@ -38,19 +30,27 @@ def auto_connect() -> VNA | None:
     return get_VNA(interface)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
-    if not args.auto_connect:
-        return 0
+def main(
+    auto_connect_flag: Annotated[
+        bool,
+        typer.Option(
+            "--auto-connect",
+            "-a",
+            help="Auto connect if one device detected",
+        ),
+    ] = True,
+) -> None:
+    """A simplified VnaSaver for magloop users."""
+    if not auto_connect_flag:
+        return
 
     vna = auto_connect()
     if vna is None:
-        return 1
+        raise typer.Exit(code=1)
 
     print(f"Connected to {vna.serial} ({vna.name}), firmware {vna.version}")
     vna.disconnect()
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    typer.run(main)
