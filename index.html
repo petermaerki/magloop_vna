@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>magloop_vna</title>
+    <link rel="stylesheet" href="./resources/styles.css">
+
+    <!-- PyScript -->
+    <link rel="stylesheet" href="https://pyscript.net/releases/2025.8.1/core.css">
+    <script type="module" src="https://pyscript.net/releases/2025.8.1/core.js"></script>
+
+    <!-- Loading message box: closed by the python script when it is done -->
+    <script type="module">
+        document.getElementById('loading').showModal();
+    </script>
+</head>
+
+<body>
+    <dialog id="loading">
+        <h1>Loading...</h1>
+    </dialog>
+
+    <h1>magloop_vna</h1>
+    <div id="page_vna">-</div>
+
+    <script type="py" src="./resources/index.py" config="./pyscript.toml"></script>
+</body>
+
+</html>

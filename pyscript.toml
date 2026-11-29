@@ -9,4 +9,6 @@ packages = [
 
 [files]
 "./README.md" = ""
+"./resources/page_vna.html" = "./resources/page_vna.html"
+"./resources/lazyload.py" = "./resources/lazyload.py"
 "./src/magloop_vna/main.py" = "./magloop_vna/main.py"
