@@ -1,9 +1,48 @@
-from js import document
+from js import document, window
+from pyscript import when
 from resources import lazyload
 
 from magloop_vna import main
 
+# The buttons must exist before the handlers are registered with @when.
 lazyload.load("div#page_vna", "./resources/page_vna.html")
+
+# The Web Serial API does not reveal the tty name (for example /dev/ttyACM0),
+# only the USB vendor and product id.
+KNOWN_USB_DEVICES = {
+    (0x0483, 0x5740): "NanoVNA",
+    (0x16C0, 0x0483): "AVNA",
+    (0x04B4, 0x0008): "NanoVNA-V2",
+}
+
+
+def set_serial_output(text: str) -> None:
+    document.getElementById("serial_output").innerText = text
+
+
+def describe_port(port) -> str:
+    info = port.getInfo()
+    vendor_id = getattr(info, "usbVendorId", None)
+    product_id = getattr(info, "usbProductId", None)
+    if vendor_id is None or product_id is None:
+        return "Serial port selected (not a USB device, no id available)"
+    name = KNOWN_USB_DEVICES.get((vendor_id, product_id), "unknown device")
+    return f"Serial port selected: USB {vendor_id:04x}:{product_id:04x} ({name})"
+
+
+@when("click", "#select_serial")
+async def select_serial(event) -> None:
+    serial = getattr(window.navigator, "serial", None)
+    if serial is None:
+        set_serial_output("Web Serial is not supported by this browser. Use Chrome or Edge.")
+        return
+    try:
+        port = await serial.requestPort()
+    except Exception as e:
+        set_serial_output(f"No serial port selected: {e}")
+        return
+    set_serial_output(describe_port(port))
+
 
 main.main(auto_connect_flag=False)
 document.getElementById("output").innerText = "magloop_vna.main.main() executed"
