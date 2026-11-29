@@ -1,3 +1,5 @@
+import asyncio
+
 from js import document, window
 from pyscript import when
 from resources import lazyload
@@ -8,6 +10,7 @@ from magloop_vna.serial_web import WebSerial
 from magloop_vna.vna_init_web import run_init_sequence, run_sweep_sequence
 
 web_serial: WebSerial | None = None
+sweep_running = False
 
 # The buttons must exist before the handlers are registered with @when.
 lazyload.load("div#page_vna", "./resources/page_vna.html")
@@ -68,30 +71,65 @@ async def open_port() -> bool:
 
 @when("click", "#select_serial")
 async def select_serial(event) -> None:
-    await open_port()
+    select_button = document.getElementById("select_serial")
+    sweep_button = document.getElementById("test_vna_init")
+    select_button.disabled = True
+    sweep_button.disabled = True
+    try:
+        await open_port()
+    finally:
+        select_button.disabled = False
+        sweep_button.disabled = False
 
 
 @when("click", "#test_vna_init")
 async def test_vna_init(event) -> None:
-    if web_serial is None and not await open_port():
+    global sweep_running
+    sweep_button = document.getElementById("test_vna_init")
+    select_button = document.getElementById("select_serial")
+    if sweep_running:
+        sweep_running = False
+        sweep_button.innerText = "Stopping..."
+        sweep_button.disabled = True
         return
-    assert web_serial is not None
+
+    sweep_running = True
+    sweep_button.disabled = True
+    select_button.disabled = True
     try:
+        if web_serial is None and not await open_port():
+            return
+        assert web_serial is not None
         answers = await run_init_sequence(web_serial)
-        sweep_payload = await run_sweep_sequence(web_serial)
-        sd = SweepData.factory(payload=sweep_payload)
+        result = " | ".join(answer.hex(" ").upper() for answer in answers)
+        print(f"VNA init answers: {result}")
+        sweep_button.innerText = "Stop sweep"
+        sweep_button.disabled = False
+
+        chart = document.getElementById("smith_chart")
+        loop = asyncio.get_running_loop()
+        while sweep_running:
+            started = loop.time()
+            sweep_payload = await run_sweep_sequence(web_serial)
+            sd = SweepData.factory(payload=sweep_payload)
+            svg = sd.smith_chart_svg()
+            chart.innerHTML = svg
+            print(f"Sweep payload: {len(sweep_payload)} bytes")
+            # print(repr(sd))
+            set_serial_output(
+                f"VNA init answers: {result}. "
+                f"Sweep payload received: {len(sweep_payload)} bytes"
+                # f"\n{repr(sd)}"
+            )
+            if sweep_running:
+                await asyncio.sleep(max(0, 2.0 - (loop.time() - started)))
     except Exception as e:
-        set_serial_output(f"VNA init failed: {type(e).__name__}: {e}")
-        return
-    result = " | ".join(answer.hex(" ").upper() for answer in answers)
-    print(f"VNA init answers: {result}")
-    print(f"Sweep payload: {len(sweep_payload)} bytes")
-    print(repr(sd))
-    set_serial_output(
-        f"VNA init answers: {result}. "
-        f"Sweep payload received: {len(sweep_payload)} bytes\n"
-        f"{repr(sd)}"
-    )
+        set_serial_output(f"VNA sweep failed: {type(e).__name__}: {e}")
+    finally:
+        sweep_running = False
+        sweep_button.innerText = "Test VNA init"
+        sweep_button.disabled = False
+        select_button.disabled = False
 
 
 main.main()

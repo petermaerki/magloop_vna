@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
+from magloop_vna.dataclasses_SAA2 import SweepData, SweepDatapoint
 from magloop_vna.vna_init_web import (
     FIFO_PREPARE_COMMAND,
     FIFO_START_COMMAND,
@@ -54,3 +56,30 @@ def test_sweep_sequence_replays_set_sweep_and_fifo_commands() -> None:
         FIFO_START_COMMAND,
         bytes.fromhex("18 30 1B"),
     ]
+
+
+def test_smith_chart_svg_returns_svg_string() -> None:
+    sweep = SweepData(
+        [
+            SweepDatapoint(s11=1 + 0j, s21=0j, freq_index=0),
+            SweepDatapoint(s11=0 + 1j, s21=0j, freq_index=1),
+        ]
+    )
+
+    svg = sweep.smith_chart_svg()
+
+    assert svg.startswith("<?xml")
+    assert "<svg" in svg
+    assert "</svg>" in svg
+
+
+def test_save_smith_chart_writes_svg(tmp_path: Path) -> None:
+    sweep = SweepData(
+        [SweepDatapoint(s11=1 + 0j, s21=0j, freq_index=0)]
+    )
+    output_path = tmp_path / "smith.svg"
+
+    saved_path = sweep.save_smith_chart(output_path)
+
+    assert saved_path == output_path
+    assert saved_path.read_text(encoding="utf-8").startswith("<?xml")

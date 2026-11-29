@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 from dataclasses import dataclass
+from io import BytesIO
 from struct import calcsize, unpack
 
 DIRECTORY_OF_THIS_FILE = pathlib.Path(__file__).parent
@@ -56,8 +57,8 @@ class SweepData(list[SweepDatapoint]):
             ]
         )
 
-    def save_smith_chart(self, output_path: pathlib.Path) -> pathlib.Path:
-        """Save the S11 sweep on the project's Smith-chart grid."""
+    def smith_chart_svg(self) -> str:
+        """Create an SVG Smith chart for this S11 sweep."""
         if not self:
             raise ValueError("Cannot create a Smith chart from empty SweepData")
 
@@ -81,8 +82,14 @@ class SweepData(list[SweepDatapoint]):
         )
         ax.set_title(f"S11 Smith chart ({len(gamma)} points)")
 
+        svg_buffer = BytesIO()
+        fig.savefig(svg_buffer, format="svg", bbox_inches="tight")
+        return svg_buffer.getvalue().decode("utf-8")
+
+    def save_smith_chart(self, output_path: pathlib.Path) -> pathlib.Path:
+        """Save the S11 sweep as an SVG Smith chart."""
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(output_path, format="svg", bbox_inches="tight")
+        output_path.write_text(self.smith_chart_svg(), encoding="utf-8")
         return output_path
 
 
