@@ -40,6 +40,11 @@ Open <http://localhost:8000/> (or <http://localhost:8000/index.html>) in a brows
 The first start takes a while as numpy, scipy and matplotlib have to be downloaded.
 Stop the server with `Ctrl-C`.
 
+## GitHub Pages
+
+[.github/workflows/pages.yml](.github/workflows/pages.yml) builds the wheel (`uv build --wheel`) and deploys the repository to GitHub Pages on every push to `main`.
+In the repository settings, set Pages > Source to "GitHub Actions".
+
 ## Notes
 
 * `pyscript.toml` lists the wheel by version. If `version` in `pyproject.toml` changes, update the filename in `pyscript.toml`.
