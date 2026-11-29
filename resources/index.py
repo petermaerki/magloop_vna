@@ -44,7 +44,7 @@ async def select_serial(event) -> None:
     set_serial_output(describe_port(port))
 
 
-main.main(auto_connect_flag=False)
+main.main()
 document.getElementById("output").innerText = "magloop_vna.main.main() executed"
 
 loading = document.getElementById("loading")
