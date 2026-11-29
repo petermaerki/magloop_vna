@@ -92,5 +92,5 @@ mypy_path = ["src"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = "scipy.*"
+module = ["scipy.*", "js", "pyodide.*"]
 ignore_missing_imports = true

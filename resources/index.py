@@ -4,6 +4,9 @@ from resources import lazyload
 
 from magloop_vna import main
 from magloop_vna.dataclasses_SAA2 import SweepData
+from magloop_vna.serial_web import WebSerial
+
+web_serial: WebSerial | None = None
 
 # The buttons must exist before the handlers are registered with @when.
 lazyload.load("div#page_vna", "./resources/page_vna.html")
@@ -44,6 +47,14 @@ async def select_serial(event) -> None:
         return
     set_serial_output(describe_port(port))
 
+    global web_serial
+    web_serial = WebSerial(port)
+    try:
+        await web_serial.open()
+    except Exception as e:
+        set_serial_output(f"{describe_port(port)}. Could not open: {e}")
+        return
+    set_serial_output(f"{describe_port(port)}. Opened, traffic is logged to the console.")
 
 main.main()
 
