@@ -1,0 +1,89 @@
+import json
+
+import pytest
+from resources.calibration_store import (
+    decode_calibration_file,
+    decode_measurement,
+    decode_text,
+    encode_calibration_file,
+    encode_measurement,
+    encode_text,
+)
+from resources.calibration_sweep import CalibrationMeasurement
+
+
+def test_measurement_and_text_round_trip_separately() -> None:
+    measurement = CalibrationMeasurement((100_000, 100_000_000), (-0.8 + 0.1j,) * 2)
+    record = json.loads(encode_measurement(measurement))
+    assert set(record) == {"version", "frequencies_hz", "s11_raw"}
+    assert record["s11_raw"][0] == [-0.8, 0.1]
+    assert decode_measurement(json.dumps(record)) == measurement
+    assert decode_text(encode_text("")) == ""
+    assert decode_text(encode_text("feedpoint")) == "feedpoint"
+
+
+@pytest.mark.parametrize(
+    "modify",
+    [
+        lambda record: record.update(version=2),
+        lambda record: record.update(frequencies_hz=[1, 1]),
+        lambda record: record.update(s11_raw=[[0, 0]]),
+        lambda record: record["s11_raw"].__setitem__(0, [float("nan"), 0]),
+    ],
+)
+def test_invalid_measurement_is_rejected(modify) -> None:
+    measurement = CalibrationMeasurement((1, 3), (-1 + 0j,) * 2)
+    record = json.loads(encode_measurement(measurement))
+    modify(record)
+    with pytest.raises(ValueError):
+        decode_measurement(json.dumps(record))
+
+
+def test_invalid_text_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        decode_text('{"version":1,"text":null}')
+
+
+def calibration_file_record() -> dict:
+    measurements = {
+        "short": CalibrationMeasurement((100_000, 100_000_000), (-0.8 + 0.1j,) * 2),
+        "open": CalibrationMeasurement((100_000, 100_000_000), (0.9 - 0.1j,) * 2),
+        "load": CalibrationMeasurement((100_000, 100_000_000), (0.02 + 0.01j,) * 2),
+    }
+    return json.loads(encode_calibration_file(measurements, "antenna feedpoint"))
+
+
+@pytest.mark.parametrize("text", ["antenna feedpoint", ""])
+def test_complete_calibration_file_round_trip(text) -> None:
+    record = calibration_file_record()
+    record["text"] = text
+    measurements, restored_text = decode_calibration_file(json.dumps(record))
+    exported = json.loads(encode_calibration_file(measurements, restored_text))
+    assert exported == record
+    assert set(exported["standards"]) == {"short", "open", "load"}
+    assert measurements["short"].s11_raw == (-0.8 + 0.1j,) * 2
+    assert measurements["open"].frequencies_hz == (100_000, 100_000_000)
+    assert restored_text == text
+
+
+@pytest.mark.parametrize(
+    "modify",
+    [
+        lambda r: r.update(version=2),
+        lambda r: r.update(text=None),
+        lambda r: r["standards"].pop("load"),
+        lambda r: r["standards"]["load"].update(frequencies_hz=[100_001, 100_000_000]),
+        lambda r: r["standards"]["open"].update(s11_raw=[[float("nan"), 0]] * 2),
+        lambda r: r["standards"].update(open=r["standards"]["short"]),
+    ],
+)
+def test_invalid_complete_file_is_rejected(modify) -> None:
+    record = calibration_file_record()
+    modify(record)
+    with pytest.raises(ValueError):
+        decode_calibration_file(json.dumps(record))
+
+
+def test_file_export_requires_all_standards() -> None:
+    with pytest.raises(ValueError, match="requires SHORT, OPEN and LOAD"):
+        encode_calibration_file({}, "feedpoint")

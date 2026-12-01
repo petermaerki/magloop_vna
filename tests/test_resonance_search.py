@@ -1,0 +1,159 @@
+import warnings
+
+import numpy as np
+import pytest
+from resources import constants
+from resources.calibration_sweep import CalibrationMeasurement
+from resources.resonance_search import ResonanceSearch
+from resources.sol_calibration import calculate_sol
+
+from magloop_vna.vna_scan_peter import ScanState, _detrended_phase
+
+
+def raw(gamma: complex) -> complex:
+    ed, es, er = 0.03 + 0.01j, 0.08 - 0.02j, 0.85 + 0.05j
+    return ed + er * gamma / (1 - es * gamma)
+
+
+def calibration(low: int = 100_000, high: int = 100_000_000):
+    frequencies = (low, high)
+    return calculate_sol(
+        CalibrationMeasurement(frequencies, (raw(-1),) * 2),
+        CalibrationMeasurement(frequencies, (raw(1),) * 2),
+        CalibrationMeasurement(frequencies, (raw(0),) * 2),
+    )
+
+
+def scan(search: ResonanceSearch, resonant: bool = True):
+    segments = search.next_segments()
+    frequencies = tuple(
+        segment.start_hz + i * segment.step_hz
+        for segment in segments
+        for i in range(segment.points)
+    )
+    gamma = []
+    for frequency in frequencies:
+        x = 2 * (frequency - 7_100_000) / 200_000
+        gamma.append(0.5 - 0.45 * (1 - 1j * x) / (1 + 1j * x) if resonant else 0.2 + 0j)
+    measurement = CalibrationMeasurement(
+        frequencies, tuple(raw(value) for value in gamma)
+    )
+    result = search.process(measurement)
+    assert tuple(result.gamma) == pytest.approx(tuple(gamma))
+    return result
+
+
+def test_search_uses_corrected_data_zooms_and_tracks_then_restarts() -> None:
+    search = ResonanceSearch(calibration())
+    states = []
+    results = []
+    for _ in range(8):
+        result = scan(search)
+        states.append(result.state_after)
+        results.append(result)
+    assert states[0] == ScanState.ZOOM_SCAN
+    assert ScanState.GOOD_SCAN in states
+    assert states[-1] == ScanState.GOOD_SCAN
+    assert all(
+        len(result.grid) == constants.GOOD_PTS
+        for result in results if result.state_before == ScanState.GOOD_SCAN
+    )
+    assert results[-1].f_res == pytest.approx(7_100_000, abs=100)
+    assert results[-1].grid[-1] - results[-1].grid[0] < (
+        results[0].grid[-1] - results[0].grid[0]
+    )
+    lost = scan(search, resonant=False)
+    assert lost.state_after == ScanState.INITIAL_SCAN
+    assert lost.f_res is None
+
+
+@pytest.mark.parametrize("points", [4, 11, 30, 101])
+def test_good_scan_uses_configured_point_count(monkeypatch, points: int) -> None:
+    monkeypatch.setattr(constants, "GOOD_PTS", points)
+    search = ResonanceSearch(calibration())
+    search._state = ScanState.GOOD_SCAN
+    search._f_lo, search._f_hi = 7_099_900.1, 7_100_100.1
+    search._update_point_spacing()
+
+    segments = search.next_segments()
+    assert len(segments) == 1
+    segment = segments[0]
+    assert segment.points == points
+    assert segment.step_hz >= 1
+    first = segment.start_hz
+    last = first + segment.step_hz * (points - 1)
+    assert search._f_lo <= first < last <= search._f_hi
+    assert (first + last) / 2 == pytest.approx((search._f_lo + search._f_hi) / 2, abs=1)
+    assert search._config.points_per_segment == points
+    assert search._config.segment_starts == [first]
+    assert search._config.segment_stops == [last]
+
+
+def test_good_scan_reports_when_requested_points_cannot_fit() -> None:
+    search = ResonanceSearch(calibration())
+    search._state = ScanState.GOOD_SCAN
+    search._f_lo, search._f_hi = 7_100_000.1, 7_100_005.9
+    search._update_point_spacing()
+
+    with pytest.raises(ValueError, match="11.*whole-Hz"):
+        search.next_segments()
+
+
+def test_search_stays_within_calibration_and_rejects_mismatched_data() -> None:
+    search = ResonanceSearch(calibration(3_000_000, 20_000_000))
+    segments = search.next_segments()
+    assert segments[0].start_hz >= 3_000_000
+    last = segments[-1]
+    assert last.start_hz + last.step_hz * (last.points - 1) <= 20_000_000
+    with pytest.raises(ValueError, match="planned sweep"):
+        search.process(CalibrationMeasurement((3_000_000, 20_000_000), (0j, 0j)))
+    with pytest.raises(ValueError, match="does not overlap"):
+        ResonanceSearch(calibration(70_000_000, 100_000_000))
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "requested_points"),
+    [
+        (11_427_338.623768887, 11_427_359.848694501, 77),
+        (24_968_492.91837846, 24_968_541.631052595, 51),
+        (7_100_000.1, 7_100_004.9, 20),
+    ],
+)
+def test_narrow_scan_uses_available_whole_hertz_points(low, high, requested_points) -> None:
+    search = ResonanceSearch(calibration())
+    search._state = ScanState.ZOOM_SCAN
+    search._f_lo, search._f_hi = low, high
+    search._step_ratio = (high / low) ** (1 / (requested_points - 1))
+
+    segments = search.next_segments()
+    frequencies = [
+        segment.start_hz + i * segment.step_hz
+        for segment in segments
+        for i in range(segment.points)
+    ]
+    assert 4 <= len(frequencies) <= 101
+    assert all(low <= frequency <= high for frequency in frequencies)
+    assert all(a < b for a, b in zip(frequencies, frequencies[1:], strict=False))
+    assert search._config.points_per_segment == len(frequencies)
+    assert search._config.segment_starts == [frequencies[0]]
+    assert search._config.segment_stops == [frequencies[-1]]
+
+
+def test_detrended_phase_is_stable_for_narrow_high_frequency_sweeps() -> None:
+    normalized = np.linspace(-1, 1, 33)
+    phase = 0.2 * normalized + 0.1 * normalized**2 + 0.05 * normalized**3
+    phase += 0.03 * np.sin(8 * normalized)
+    gamma = np.exp(1j * phase)
+    expected = phase - np.polyval(np.polyfit(normalized, phase, 3), normalized)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", np.exceptions.RankWarning)
+        narrow = _detrended_phase(100_000_000 + np.arange(33, dtype=float), gamma)
+        broad = _detrended_phase(np.linspace(1_000_000, 60_000_000, 33), gamma)
+    np.testing.assert_allclose(narrow, expected, atol=1e-12)
+    np.testing.assert_allclose(broad, expected, atol=1e-12)
+
+
+def test_detrended_phase_rejects_zero_width_frequency_range() -> None:
+    with pytest.raises(ValueError, match="increasing frequency range"):
+        _detrended_phase(np.ones(6), np.ones(6, dtype=complex))

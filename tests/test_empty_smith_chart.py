@@ -1,0 +1,359 @@
+import math
+from xml.etree import ElementTree
+
+import numpy as np
+import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.colors import to_rgba
+from matplotlib.figure import Figure
+from matplotlib.transforms import Bbox
+from resources import smith_chart
+from resources.calibration_sweep import CalibrationMeasurement
+from resources.smith_chart import _draw_smith_chart, _swr_values, smith_chart_svg
+
+from magloop_vna.utils import SweepConfig
+from magloop_vna.vna_scan_peter import ScanResult, ScanState
+
+
+def measurement(
+    values: tuple[complex, ...], frequencies: tuple[int, ...] = (1, 2)
+) -> CalibrationMeasurement:
+    return CalibrationMeasurement(frequencies, values)
+
+
+def test_empty_smith_chart_has_grid_without_measurement_trace() -> None:
+    svg = smith_chart_svg()
+
+    root = ElementTree.fromstring(svg)
+    assert root.tag == "{http://www.w3.org/2000/svg}svg"
+    _, _, width, height = map(float, root.attrib["viewBox"].split())
+    assert width > height
+    assert "SMITH" in svg
+    assert r"$Z_0=50\ \Omega$" in svg
+    assert "SWR" in svg and "MHz" in svg
+    assert "+j0.25" in svg and "-j0.25" in svg
+    assert "S11 Smith chart" not in svg
+    assert "#e63946" not in svg
+
+
+def test_swr_chart_uses_live_frequencies_and_swr_values(monkeypatch) -> None:
+    figure = Figure(figsize=(10.2, 4.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    svg = smith_chart_svg(
+        live=(0j, 0.5 + 0j, 1 + 0j), frequencies_hz=(13_800_000, 14_000_000, 14_200_000)
+    )
+    swr = figure.axes[1]
+    assert swr.get_ylim() == (1, 6)
+    assert list(swr.get_yticks()) == [1, 2, 3, 4, 5, 6]
+    assert list(swr.get_xticks()) == pytest.approx([13.8, 14.2])
+    left, right = swr.get_xticklabels()
+    assert [left.get_text(), right.get_text()] == ["13.8", "14.2"]
+    assert left.get_horizontalalignment() == "left"
+    assert right.get_horizontalalignment() == "right"
+    assert len(swr.get_xgridlines()) == 2
+    assert len(swr.get_ygridlines()) == 6
+    assert list(swr.lines[0].get_ydata()[:2]) == pytest.approx([1, 3])
+    assert math.isnan(swr.lines[0].get_ydata()[2])
+    assert 'id="live-swr"' in svg
+    assert all(tick.label1.get_fontsize() == 18 for tick in swr.yaxis.get_major_ticks())
+
+
+@pytest.mark.parametrize(
+    ("calibrations", "expected"),
+    [
+        ({}, (0.1, 100)),
+        ({"short": measurement((0j, 0j), (50_000, 120_000_000))}, (0.05, 120)),
+    ],
+)
+def test_swr_frequency_limits_include_full_calibration_scan(
+    monkeypatch, calibrations, expected
+) -> None:
+    figure = Figure(figsize=(10.2, 4.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    smith_chart_svg(
+        live=(0j, 0.5 + 0j),
+        frequencies_hz=(1_000_000, 2_000_000),
+        calibrations=calibrations,
+        frequency_range_hz=(100_000, 100_000_000),
+    )
+    swr = figure.axes[1]
+    assert swr.get_xlim() == pytest.approx(expected)
+    line = next(line for line in swr.lines if line.get_gid() == "live-swr")
+    assert list(line.get_xdata()) == pytest.approx([1, 2])
+
+
+@pytest.mark.parametrize(
+    ("center", "target"), [(0.5 + 0j, 7_120_000), (0.3 + 0.4j, 14_100_000)]
+)
+def test_good_scan_displays_corrected_circle_and_swr_model(monkeypatch, center, target) -> None:
+    figure = Figure(figsize=(10.2, 5.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    grid = np.linspace(7_000_000, 7_200_000, 13)
+    delta = 2 * np.arctan(2 * (grid - 7_100_000) / 200_000)
+    theta_res = np.angle(-center)
+    corrected = center + 0.45 * np.exp(1j * (theta_res + delta))
+    tau = 3e-9
+    result = ScanResult(
+        state_before=ScanState.GOOD_SCAN,
+        state_after=ScanState.GOOD_SCAN,
+        cfg=SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid=grid,
+        gamma=corrected * np.exp(-1j * 4 * np.pi * grid * tau),
+        f_res=7_100_000,
+        tau_s=tau,
+        bint_est=200_000,
+        circle_ok=True,
+    )
+    svg = smith_chart_svg(
+        live=(0j, 0j),
+        frequencies_hz=(7_000_000, 7_200_000),
+        resonance=result,
+        target_frequency_hz=target,
+        calibrations={"short": measurement((-0.5 + 0j, 0j), (100_000, 100_000_000))},
+    )
+    smith, swr, resistance_bar, tuning_bar = figure.axes
+    circle = next(line for line in smith.lines if line.get_gid() == "resonance-circle")
+    arrow = next(line for line in smith.lines if line.get_gid() == "resonance-diameter")
+    arrowhead = next(patch for patch in smith.patches if patch.get_gid() == "resonance-arrowhead")
+    model = next(line for line in swr.lines if line.get_gid() == "resonance-swr")
+    marker = next(line for line in swr.lines if line.get_gid() == "resonance-frequency")
+    points = next(item for item in smith.collections if item.get_gid() == "live-s11")
+    swr_points = next(item for item in swr.collections if item.get_gid() == "live-swr")
+    np.testing.assert_allclose(
+        points.get_offsets(), np.column_stack((corrected.real, corrected.imag)), atol=1e-14
+    )
+    np.testing.assert_allclose(swr_points.get_offsets()[:, 0], grid / 1e6)
+    np.testing.assert_allclose(
+        swr_points.get_offsets()[:, 1], np.clip((1 + abs(corrected)) / (1 - abs(corrected)), 1, 6)
+    )
+    assert circle.get_color() == model.get_color() == "#00aa00"
+    assert arrow.get_color() == marker.get_color() == "#4477cc"
+    assert circle.get_linewidth() == model.get_linewidth() == 2
+    assert arrow.get_linewidth() == 3
+    tip, corner1, corner2, closing = arrowhead.get_xy()
+    np.testing.assert_allclose(tip, [arrow.get_xdata()[1], arrow.get_ydata()[1]])
+    np.testing.assert_allclose(closing, tip)
+    assert np.linalg.norm(corner1 - corner2) == pytest.approx(0.24 * 0.45)
+    assert np.linalg.norm(tip - (corner1 + corner2) / 2) == pytest.approx(0.25 * 0.45)
+    assert arrowhead.get_facecolor() == to_rgba("#4477cc")
+    assert all(
+        line.get_linewidth() == 3 for line in smith.lines if line.get_color() == "#4477cc"
+    )
+    assert marker.get_linewidth() == pytest.approx(2.4)
+    assert points.get_sizes() == pytest.approx([50])
+    assert swr_points.get_sizes() == pytest.approx([50])
+    assert marker.get_xdata() == pytest.approx([7.1, 7.1])
+    assert min(model.get_ydata()) == pytest.approx((1 + 0.05) / (1 - 0.05), abs=1e-4)
+    assert swr.get_xlim() == pytest.approx((0.1, 100))
+    gamma_res = complex(np.interp(7_100_000, grid, corrected))
+    resistance = (50 * (1 + gamma_res) / (1 - gamma_res)).real
+    assert resistance_bar.get_xlim() == pytest.approx((40, 60))
+    assert resistance_bar.patches[0].get_width() == pytest.approx(resistance - 50)
+    assert resistance_bar.patches[0].get_facecolor() == to_rgba("#ff9900")
+    assert tuning_bar.get_xlim() == pytest.approx((target - 100_000, target + 100_000))
+    assert tuning_bar.patches[0].get_width() == pytest.approx(7_100_000 - target)
+    assert tuning_bar.patches[0].get_facecolor() == to_rgba("#4477cc")
+    assert tuning_bar.get_xticks() == pytest.approx((target - 100_000, target, target + 100_000))
+    assert [label.get_text() for label in tuning_bar.get_xticklabels()] == [
+        f"{(target - 100_000) / 1e6:.6f}",
+        f"{target / 1e6:.6f}",
+        f"{(target + 100_000) / 1e6:.6f}",
+    ]
+    assert tuning_bar.get_title() == f"f_res - f_set: {(7_100_000 - target) / 1e6:+.6f} MHz"
+    for bar in (resistance_bar, tuning_bar):
+        assert bar.title.get_fontsize() == 18
+        assert all(label.get_fontsize() == 18 for label in bar.get_xticklabels())
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    ticks = [label.get_window_extent(canvas.get_renderer()) for label in tuning_bar.get_xticklabels()]
+    assert not ticks[0].overlaps(ticks[1])
+    assert not ticks[1].overlaps(ticks[2])
+    chart_bounds = Bbox.union([ax.get_tightbbox(canvas.get_renderer()) for ax in (smith, swr)])
+    left = resistance_bar.get_window_extent(canvas.get_renderer())
+    right = tuning_bar.get_window_extent(canvas.get_renderer())
+    assert left.x0 == pytest.approx(chart_bounds.x0, abs=1)
+    assert right.x1 == pytest.approx(chart_bounds.x1, abs=1)
+    assert left.width == pytest.approx(right.width)
+    assert left.y1 < chart_bounds.y0
+    bar_bounds = Bbox.union(
+        [ax.get_tightbbox(canvas.get_renderer()) for ax in (resistance_bar, tuning_bar)]
+    )
+    new_gap = chart_bounds.y0 - bar_bounds.y1
+    for ax in (resistance_bar, tuning_bar):
+        bounds = ax.get_position()
+        ax.set_position((bounds.x0, 0.35 / figure.get_figheight(), bounds.width, bounds.height))
+        ax.title.set_fontsize(12)
+        ax.tick_params(axis="x", labelsize=10)
+    old_bar_bounds = Bbox.union(
+        [ax.get_tightbbox(canvas.get_renderer()) for ax in (resistance_bar, tuning_bar)]
+    )
+    old_gap = chart_bounds.y0 - old_bar_bounds.y1
+    assert new_gap == pytest.approx(old_gap / 2, abs=1)
+    assert 'id="calibration-short-swr"' in svg
+    assert 'id="resonance-circle"' in svg
+    assert 'id="resonance-arrowhead"' in svg
+    assert 'id="resonance-swr"' in svg
+    assert 'id="resonance-resistance-bar"' in svg
+    assert 'id="resonance-tuning-bar"' in svg
+
+
+def test_invalid_resonance_fit_is_reported() -> None:
+    grid = np.linspace(7_000_000, 7_200_000, 13)
+    result = ScanResult(
+        ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
+        SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid, np.zeros(len(grid), dtype=complex), 7_100_000, 0.0, None, True,
+    )
+    with pytest.raises(ValueError, match="valid resonance circle"):
+        smith_chart_svg(resonance=result)
+
+
+def test_swr_long_frequency_labels_align_with_axis_edges(monkeypatch) -> None:
+    figure = Figure(figsize=(10.2, 4.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    smith_chart_svg(live=(0j, 0j), frequencies_hz=(14_123_456, 14_123_458))
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    swr = figure.axes[1]
+    left, right = (label.get_window_extent(canvas.get_renderer()) for label in swr.get_xticklabels())
+    bounds = swr.get_window_extent(canvas.get_renderer())
+    assert left.x0 == pytest.approx(bounds.x0)
+    assert right.x1 == pytest.approx(bounds.x1)
+    assert left.x1 < right.x0
+
+
+def test_swr_chart_overlays_selected_raw_calibration_values(monkeypatch) -> None:
+    figure = Figure(figsize=(10.2, 4.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    svg = smith_chart_svg(
+        live=(0j, 0j),
+        frequencies_hz=(13_800_000, 14_200_000),
+        calibrations={
+            "short": measurement((-0.5 + 0j, 0.25j), (13_900_000, 14_100_000)),
+        },
+    )
+    swr = figure.axes[1]
+    curve = next(line for line in swr.lines if line.get_gid() == "calibration-short-swr")
+    assert list(curve.get_xdata()) == pytest.approx([13.9, 14.1])
+    assert list(curve.get_ydata()) == pytest.approx([3, 5 / 3])
+    assert curve.get_color() == "#808080"
+    assert swr.get_xlim() == pytest.approx([13.8, 14.2])
+    assert 'id="calibration-short-swr"' in svg
+    assert 'id="calibration-open-swr"' not in svg
+
+
+@pytest.mark.parametrize(
+    ("live", "frequencies", "calibrations", "expected"),
+    [
+        ((0j, 0j), (13_800_000, 14_200_000), {}, (13.8, 14.2)),
+        (
+            (0j, 0j),
+            (13_800_000, 14_200_000),
+            {"short": measurement((1 + 0j, 1 + 0j), (100_000, 100_000_000))},
+            (0.1, 100),
+        ),
+        (
+            (0j, 0j),
+            (13_800_000, 14_200_000),
+            {
+                "short": measurement((0j, 0j), (1_000_000, 10_000_000)),
+                "open": measurement((0j, 0j), (15_000_000, 30_000_000)),
+            },
+            (1, 30),
+        ),
+        (
+            None,
+            None,
+            {"load": measurement((0j, 0j), (2_000_000, 5_000_000))},
+            (2, 5),
+        ),
+    ],
+)
+def test_swr_frequency_limits_cover_all_displayed_traces(
+    monkeypatch, live, frequencies, calibrations, expected
+) -> None:
+    figure = Figure(figsize=(10.2, 4.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    smith_chart_svg(live=live, frequencies_hz=frequencies, calibrations=calibrations)
+    assert figure.axes[1].get_xlim() == pytest.approx(expected)
+
+
+def test_swr_outside_physical_range_is_not_displayed_as_finite() -> None:
+    values = _swr_values((0j, 0.5j, 1 + 0j, 1.1 + 0j))
+    assert values[:2] == pytest.approx([1, 3])
+    assert all(math.isnan(value) for value in values[2:])
+
+
+def test_live_values_require_matching_increasing_frequencies() -> None:
+    with pytest.raises(ValueError, match="matching, increasing frequencies"):
+        smith_chart_svg(live=(0j, 0j), frequencies_hz=(2, 1))
+
+
+def test_smith_chart_horizontal_axis_is_black() -> None:
+    ax = Figure().subplots()
+    _draw_smith_chart(ax)
+    axis = next(
+        line for line in ax.lines
+        if tuple(line.get_xdata()) == (-1.0, 1.0)
+        and tuple(line.get_ydata()) == (0.0, 0.0)
+    )
+    assert axis.get_color() == "#000000"
+
+
+def test_smith_chart_displays_live_and_selected_calibration_curves() -> None:
+    svg = smith_chart_svg(
+        live=(0.1 + 0.2j, 0.2 + 0.3j),
+        calibrations={
+            "short": measurement((-0.8 + 0.1j, -0.7 + 0.2j)),
+            "load": measurement((0j, 0.1j)),
+        },
+        frequencies_hz=(1, 2),
+    )
+    root = ElementTree.fromstring(svg)
+    elements = {element.get("id"): element for element in root.iter() if element.get("id")}
+
+    assert "live-s11" in elements
+    assert "calibration-short" in elements
+    assert "calibration-load" in elements
+    assert "calibration-open" not in elements
+    assert "#e63946" in ElementTree.tostring(elements["live-s11"], encoding="unicode")
+    for name in ("short", "load"):
+        assert "#808080" in ElementTree.tostring(
+            elements[f"calibration-{name}"], encoding="unicode"
+        )
+        assert "stroke-dasharray" not in ElementTree.tostring(
+            elements[f"calibration-{name}"], encoding="unicode"
+        )
+    assert "S11 Smith chart" not in svg
+
+
+def test_smith_chart_uses_saved_measurement_values() -> None:
+    first = smith_chart_svg(calibrations={"short": measurement((-0.5 + 0j, -0.6 + 0j))})
+    second = smith_chart_svg(calibrations={"short": measurement((0.5 + 0j, 0.6 + 0j))})
+
+    def trace(svg: str) -> str:
+        root = ElementTree.fromstring(svg)
+        line = next(element for element in root.iter() if element.get("id") == "calibration-short")
+        path = line.find("{http://www.w3.org/2000/svg}path")
+        assert path is not None
+        return path.attrib["d"]
+
+    assert trace(first) != trace(second)
+
+
+def test_selected_standard_marks_100khz_with_red_circle() -> None:
+    svg = smith_chart_svg(
+        calibrations={
+            "open": measurement((0.7 + 0.1j, 0.8 + 0j), (100_000, 1_000_000)),
+            "load": measurement((0.1j, 0j), (100_000, 1_000_000)),
+        }
+    )
+    root = ElementTree.fromstring(svg)
+    elements = {element.get("id"): element for element in root.iter() if element.get("id")}
+    for name in ("open", "load"):
+        marker = ElementTree.tostring(
+            elements[f"calibration-{name}-start"], encoding="unicode"
+        )
+        assert "#e63946" in marker
+        assert "fill-opacity: 0" in marker
+    assert "calibration-short-start" not in elements

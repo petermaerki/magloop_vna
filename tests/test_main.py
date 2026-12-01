@@ -61,8 +61,8 @@ def test_sweep_sequence_replays_set_sweep_and_fifo_commands() -> None:
 def test_smith_chart_svg_returns_svg_string() -> None:
     sweep = SweepData(
         [
-            SweepDatapoint(s11=1 + 0j, s21=0j, freq_index=0),
-            SweepDatapoint(s11=0 + 1j, s21=0j, freq_index=1),
+            SweepDatapoint(s11_raw=1 + 0j, s21_raw=0j, freq_index=0),
+            SweepDatapoint(s11_raw=0 + 1j, s21_raw=0j, freq_index=1),
         ]
     )
 
@@ -74,9 +74,7 @@ def test_smith_chart_svg_returns_svg_string() -> None:
 
 
 def test_save_smith_chart_writes_svg(tmp_path: Path) -> None:
-    sweep = SweepData(
-        [SweepDatapoint(s11=1 + 0j, s21=0j, freq_index=0)]
-    )
+    sweep = SweepData([SweepDatapoint(s11_raw=1 + 0j, s21_raw=0j, freq_index=0)])
     output_path = tmp_path / "smith.svg"
 
     saved_path = sweep.save_smith_chart(output_path)

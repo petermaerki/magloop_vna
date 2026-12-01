@@ -210,8 +210,12 @@ def _detrended_phase(grid: np.ndarray, gamma_grid: np.ndarray) -> np.ndarray:
             + (phase[-1] - phase[-2]) / (grid[-1] - grid[-2])
         )
         return phase - (phase[0] + slope * (grid - grid[0]))
-    coeffs = np.polyfit(grid, phase, 3)
-    return phase - np.polyval(coeffs, grid)
+    span = grid[-1] - grid[0]
+    if not math.isfinite(span) or span <= 0:
+        raise ValueError("Phase fit requires an increasing frequency range")
+    normalized_grid = 2.0 * ((grid - grid[0]) / span) - 1.0
+    coeffs = np.polyfit(normalized_grid, phase, 3)
+    return phase - np.polyval(coeffs, normalized_grid)
 
 
 def _detect(grid: np.ndarray, gamma_grid: np.ndarray) -> float | None:
@@ -694,7 +698,7 @@ def _draw_smith_chart(ax: Axes) -> None:
         ax.plot(p_pos.real, p_pos.imag, color=COLOR_BLACK, linewidth=0.6)
         ax.plot(p_neg.real, p_neg.imag, color=COLOR_BLACK, linewidth=0.6)
 
-    ax.plot([-1.0, 1.0], [0.0, 0.0], color=COLOR_GRID, linewidth=0.8)
+    ax.plot([-1.0, 1.0], [0.0, 0.0], color=COLOR_BLACK, linewidth=0.8)
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(-1.05, 1.05)
     ax.set_ylim(-1.05, 1.05)

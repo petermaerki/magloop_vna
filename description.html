@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>magloop_vna - Description</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@1.9.6/dist/tailwind.min.css">
+  <link rel="stylesheet" href="./resources/styles.css?v=16">
+</head>
+<body>
+  <main class="description">
+    <h1 class="font-semibold text-xl">magloop_vna description</h1>
+    <section id="resistance" class="resistance_help_content">
+      <h2 class="font-semibold text-lg">Resistance (Ohm)</h2>
+      <p>For optimal power transfer from the transmitter to the antenna, the antenna should have a resistance of 50 Ω at resonance.</p>
+      <p>Some magnetic loop antennas have adjustable coupling. If the resonance circle does not reach the center of the Smith chart and the orange bar points to the left, the coupling is too weak. Increase the coupling until the circle passes through the center and the resistance is close to 50 Ω.</p>
+      <p>The diagrams below show ways to increase coupling.</p>
+      <figure>
+        <img src="./static/coupling_gamma.svg" alt="Gamma match with two possible adjustments">
+        <figcaption>Gamma match: bend the conductor toward the center of the main loop, or move its contact point along the loop, to increase coupling.</figcaption>
+      </figure>
+      <figure>
+        <img src="./static/coupling_downwards.svg" alt="Coupling loop with adjustable vertical position">
+        <figcaption>Movable coupling loop: moving it closer to the main loop increases coupling.</figcaption>
+      </figure>
+      <figure>
+        <img src="./static/coupling_squeeze.svg" alt="Flexible coupling loop being squeezed toward the main loop">
+        <figcaption>Flexible coupling loop: squeezing it toward the main loop can increase coupling. Excessive squeezing reduces its effective area and can decrease coupling again.</figcaption>
+      </figure>
+      <figure>
+        <img src="./static/coupling_turn.svg" alt="Coupling loop rotating relative to the main loop">
+        <figcaption>Rotatable coupling loop: turning it out of the plane of the main loop reduces coupling; turning it back increases coupling.</figcaption>
+      </figure>
+      <p>Adjusting coupling can also change the resonance frequency. Repeat both adjustments until the antenna is tuned.</p>
+      <p>If the coupling is too strong, the resistance is above 50 Ω and the orange bar points right. Adjust in the opposite direction to reduce the coupling.</p>
+    </section>
+    <section id="frequency">
+      <h2 class="font-semibold text-lg">Frequency (MHz)</h2>
+      <p>If the resonance frequency is too high and the blue bar points to the right, increase the tuning capacitance. If the frequency is too low and the bar points to the left, decrease the capacitance.</p>
+    </section>
+  </main>
+</body>
+</html>

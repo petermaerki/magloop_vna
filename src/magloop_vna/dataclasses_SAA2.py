@@ -17,8 +17,8 @@ _SWEEP_DATAPOINT_SIZE = calcsize(_SWEEP_DATAPOINT_FORMAT)
 
 @dataclass
 class SweepDatapoint:
-    s11: complex
-    s21: complex
+    s11_raw: complex
+    s21_raw: complex
     freq_index: int
 
     @staticmethod
@@ -36,8 +36,8 @@ class SweepDatapoint:
         refl = complex(rev0_real, rev0_imag)
         thru = complex(rev1_real, rev1_imag)
         return SweepDatapoint(
-            s11=refl / fwd,
-            s21=thru / fwd,
+            s11_raw=refl / fwd,
+            s21_raw=thru / fwd,
             freq_index=freq_index,
         )
 
@@ -67,7 +67,7 @@ class SweepData(list[SweepDatapoint]):
         from .vna_scan_peter import _draw_smith_chart  # noqa: PLC0415
 
         datapoints = sorted(self, key=lambda datapoint: datapoint.freq_index)
-        gamma = [datapoint.s11 for datapoint in datapoints]
+        gamma = [datapoint.s11_raw for datapoint in datapoints]
 
         fig = Figure(figsize=(6, 6))
         ax = fig.subplots()

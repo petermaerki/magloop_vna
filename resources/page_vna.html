@@ -1,5 +1,104 @@
-<button id="select_serial" type="button">Select serial</button>
+<div class="mb-2 flex flex-wrap items-start gap-2 text-sm leading-tight" role="group" aria-label="VNA controls">
+  <fieldset class="min-w-0 max-w-full rounded border border-gray-300 bg-white px-3 py-1">
+    <legend class="px-1 font-semibold">VNA</legend>
+    <label><input id="prototype_vna" type="checkbox"> <span>connect</span></label>
+    <label class="ml-2"><input id="prototype_demo" type="checkbox"> <span>demo</span></label><br>
+    <label id="prototype_vna_show_label" hidden><input id="prototype_vna_show" type="checkbox"> info</label>
+    <div id="prototype_vna_info" class="mt-1 max-w-xs" hidden><span id="serial_device_info" aria-live="polite"></span></div>
+  </fieldset>
+  <fieldset id="calibration_controls" disabled class="min-w-0 max-w-full rounded border border-gray-300 bg-white px-3 py-1">
+    <legend class="px-1 font-semibold">Calibration</legend>
+    <div class="flex flex-wrap items-start gap-4">
+      <div>
+        <label><input id="prototype_short" type="checkbox" disabled> <span>SHORT 0Ω</span></label><br>
+        <label id="short_show_label" hidden><input id="short_show" type="checkbox"> show</label>
+      </div>
+      <div>
+        <label><input id="prototype_open" type="checkbox" disabled> <span>OPEN ∞Ω</span></label><br>
+        <label id="open_show_label" hidden><input id="open_show" type="checkbox"> show</label>
+      </div>
+      <div>
+        <label><input id="prototype_load" type="checkbox" disabled> <span>LOAD 50Ω</span></label><br>
+        <label id="load_show_label" hidden><input id="load_show" type="checkbox"> show</label>
+      </div>
+      <div class="min-w-0 max-w-full">
+        <div class="flex flex-wrap items-center gap-2">
+          <label for="calibration_text">VNA and cable:</label>
+          <input id="calibration_text" type="text" value="calibration at antenna feedpoint, 7m RG8" size="38" class="max-w-full rounded border bg-white px-2 py-0 text-sm">
+        </div>
+        <div class="mt-1 flex items-center gap-2">
+          <span>File</span>
+          <button id="calibration_file_save" type="button" class="rounded border px-2 py-0" disabled>download</button>
+          <button id="calibration_file_load" type="button" class="rounded border px-2 py-0">upload</button>
+          <input id="calibration_file_input" type="file" accept=".json,application/json" hidden>
+        </div>
+        <div id="calibration_file_status" class="mt-1 max-w-xs text-sm" role="status"></div>
+      </div>
+    </div>
+  </fieldset>
+</div>
+<dialog id="prototype_dialog" aria-labelledby="prototype_dialog_title">
+  <form method="dialog">
+    <h2 id="prototype_dialog_title" class="font-semibold">SHORT 0Ω calibration</h2>
+    <img id="prototype_dialog_schematic" class="prototype_dialog_schematic" src="./static/short-reference.png" alt="SHORT calibration reference">
+
+    <p class="mt-1 text-sm">Disconnect the cable from the loop antenna and connect the <span id="prototype_dialog_setup_standard">SHORT</span> calibration standard to the cable instead.</p>
+       <p class="mt-1 text-sm">Sometimes it is not possible to calibrate at the antenna, for example if it is difficult to access on a roof. In that case, calibrate as close to the antenna as possible.</p>
+
+       <div class="prototype_dialog_setups">
+      <figure>
+        <img src="./static/fusspunkt_vna.svg" alt="VNA with calibration plane at the antenna feed point">
+        <figcaption>Calibration plane (green) at the antenna feed point: optimal.</figcaption>
+      </figure>
+      <figure>
+        <img src="./static/kabel_vna.svg" alt="VNA with calibration plane closer to the VNA">
+        <figcaption>Calibration plane (green) closer to the VNA: the cable between the calibration plane and the antenna affects the measurement.</figcaption>
+      </figure>
+    </div>
+    <p id="prototype_dialog_error" class="mt-2 text-sm text-red-700" role="alert"></p>
+    <div id="prototype_dialog_wait" class="mt-4 text-center text-2xl" role="status" hidden>
+      <span aria-hidden="true">⌛</span> <span class="text-sm">Please wait</span>
+    </div>
+    <div class="mt-4 flex justify-end gap-2">
+      <button id="prototype_dialog_cancel" value="cancel" class="rounded border px-3 py-1 text-sm">Cancel</button>
+      <button id="prototype_dialog_ok" type="button" class="rounded border bg-blue-700 px-3 py-1 text-sm text-white hover:bg-blue-800" autofocus>Calibrate</button>
+    </div>
+  </form>
+</dialog>
+<fieldset class="min-w-0 rounded border border-gray-300 bg-white px-3 py-1">
+  <legend class="px-1 text-sm font-semibold">Diagram</legend>
+  <div id="calibration_section" class="mt-1" hidden>
+    <div class="mt-2 flex flex-wrap items-center gap-4">
+      <label>Diagram width px
+        <input id="diagram_width" type="number" min="1" step="1" class="w-24 rounded border px-2 text-sm">
+      </label>
+      <label>Resonance target MHz
+        <input id="target_resonance" type="number" min="0" step="any" class="w-24 rounded border px-2 text-sm">
+      </label>
+      <label>measured
+        <output id="resonance_found" class="inline-block w-24 rounded border bg-white px-2 text-sm" aria-live="polite">-</output>
+      </label>
+      <label>Bint kHz
+        <output id="bint_measured" class="inline-block w-24 rounded border bg-white px-2 text-sm" aria-live="polite">-</output>
+      </label>
+      <label><input id="search_resonance" type="checkbox" checked disabled> sweep</label>
+      <span id="diagram_width_status" class="text-sm" aria-live="polite"></span>
+      <span id="target_resonance_status" class="text-sm" aria-live="polite"></span>
+    </div>
+  </div>
+  <div id="settings_storage_status" class="text-sm" aria-live="polite"></div>
+
+  <div id="smith_chart" hidden>
+    <div id="smith_chart_plot"></div>
+    <a id="resistance_bar_help" class="bar_help" href="./description.html#resistance" target="magloop_vna_description" aria-label="Help for resistance bar (opens in a separate tab)" hidden>?</a>
+    <a id="tuning_bar_help" class="bar_help" href="./description.html#frequency" target="magloop_vna_description" aria-label="Help for frequency bar (opens in a separate tab)" hidden>?</a>
+  </div>
+</fieldset>
 <button id="test_vna_init" type="button">Test VNA init</button>
-<div id="serial_output">No serial port selected.</div>
-<div id="smith_chart"></div>
+<div><span id="serial_output">No serial port selected.</span> <span id="sweep_error" aria-live="polite"></span></div>
 <div id="output">-</div>
+<div class="mt-2 flex flex-wrap gap-4">
+  <div id="calibration_status" class="text-sm" aria-live="polite"></div>
+  <div id="calibration_storage_status" class="text-sm" aria-live="polite"></div>
+  <div id="resonance_status" class="text-sm" aria-live="polite"></div>
+</div>
