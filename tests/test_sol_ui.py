@@ -1932,6 +1932,119 @@ def test_file_selected_after_disconnect_is_not_loaded(ui) -> None:
     assert "Connect a supported VNA" in element("calibration_file_status").innerText
 
 
+def test_clear_calibration_waits_for_pending_writes_and_deletes_only_current_vna(ui, file_measurements) -> None:
+    module, element = ui
+    records = {
+        **{("device-A", name): module.encode_measurement(value) for name, value in file_measurements.items()},
+        ("device-A", "text"): module.encode_text("feedpoint"),
+        ("device-B", "short"): "other device",
+        ("settings", "target_resonance"): "14.1",
+    }
+
+    async def run():
+        saving = asyncio.Event()
+        release = asyncio.Event()
+
+        class Store:
+            async def save(self, identity, part, value):
+                saving.set()
+                await release.wait()
+                records[identity, part] = value
+
+            async def remove(self, identity, part):
+                records.pop((identity, part), None)
+
+            async def load(self, identity, part):
+                return records.get((identity, part), "")
+
+        module.window.calibrationStore = Store()
+        module.web_serial = object()
+        module.vna_sweep_supported = True
+        module.device_id = "device-A"
+        module.sweep_running = True
+        module.calibration_measurements.update(file_measurements)
+        module.pending_calibration_file = file_measurements.copy()
+        element("calibration_text").value = "feedpoint"
+        element("short_show").checked = True
+        module.update_sol_calibration()
+        assert module.sol_calibration is not None
+        module.queue_calibration_storage("short", "pending write")
+        await saving.wait()
+        clearing = asyncio.create_task(module.clear_calibration(None))
+        await asyncio.sleep(0)
+        assert element("calibration_clear").disabled
+        assert element("calibration_text").readOnly
+        assert not module.calibration_measurements
+        assert module.sol_calibration is None
+        assert not element("short_show").checked
+        assert not clearing.done()
+        release.set()
+        await clearing
+        assert records == {
+            ("device-B", "short"): "other device",
+            ("settings", "target_resonance"): "14.1",
+        }
+        assert element("calibration_text").value == ""
+        assert module.pending_calibration_file is None
+        assert not element("calibration_clear").disabled
+        assert not element("calibration_text").readOnly
+        assert "Calibration cleared from this browser." in element("calibration_storage_status").innerText
+        module.reset_calibrations()
+        await module.restore_calibration("device-A")
+        assert not module.calibration_measurements
+
+    asyncio.run(run())
+
+
+def test_clear_calibration_reports_failure_and_can_retry(ui, file_measurements) -> None:
+    module, element = ui
+    records = {("device-A", name): "saved" for name in (*module.STANDARDS, "text")}
+
+    class Store:
+        fail = True
+
+        async def remove(self, identity, part):
+            if self.fail and part == "short":
+                raise OSError("storage unavailable")
+            records.pop((identity, part), None)
+
+    async def run():
+        store = Store()
+        module.window.calibrationStore = store
+        module.web_serial = object()
+        module.vna_sweep_supported = True
+        module.device_id = "device-A"
+        module.calibration_measurements.update(file_measurements)
+        await module.clear_calibration(None)
+        assert not module.calibration_measurements
+        assert records == {("device-A", "short"): "saved"}
+        assert "could not be fully cleared" in element("calibration_storage_status").innerText
+        assert "storage unavailable" in element("calibration_storage_status").innerText
+        assert not element("calibration_clear").disabled
+        store.fail = False
+        await module.clear_calibration(None)
+        assert not records
+        assert "Calibration cleared from this browser." in element("calibration_storage_status").innerText
+
+    asyncio.run(run())
+
+
+def test_clear_calibration_without_device_id_and_in_demo(ui, file_measurements) -> None:
+    module, element = ui
+    module.web_serial = object()
+    module.vna_sweep_supported = True
+    module.calibration_measurements.update(file_measurements)
+    asyncio.run(module.clear_calibration(None))
+    assert not module.calibration_measurements
+    assert "VNA ID is unavailable" in element("calibration_storage_status").innerText
+    module.demo_source = object()
+    module.demo_measurements.update(file_measurements)
+    module.update_prototype_standard_controls()
+    assert element("calibration_clear").disabled
+    asyncio.run(module.clear_calibration(None))
+    assert module.demo_measurements == file_measurements
+
+
 def test_missing_storage_record_is_reported(ui) -> None:
     module, element = ui
 

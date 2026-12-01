@@ -64,6 +64,7 @@ calibration_text_dirty = False
 pending_calibration_file: dict[str, CalibrationMeasurement] | None = None
 prototype_pending_id: str | None = None
 prototype_dialog_busy = False
+calibration_clear_in_progress = False
 connection_in_progress = False
 demo_source: FileDataSource | None = None
 demo_measurements: dict[str, CalibrationMeasurement] = {}
@@ -114,7 +115,8 @@ def update_prototype_standard_controls() -> None:
         len(measurements) != 3 or prototype_dialog_busy
     )
     document.getElementById("calibration_file_load").disabled = prototype_dialog_busy or demo
-    document.getElementById("calibration_text").readOnly = demo
+    document.getElementById("calibration_clear").disabled = prototype_dialog_busy or connection_in_progress or demo
+    document.getElementById("calibration_text").readOnly = demo or calibration_clear_in_progress
 
 
 @when("change", "#prototype_demo")
@@ -941,7 +943,7 @@ def show_calibration_measurement(event) -> None:
 @when("input", "#calibration_text")
 def change_calibration_text(event) -> None:
     global calibration_text_dirty, calibration_text_revision
-    if demo_source is not None:
+    if demo_source is not None or calibration_clear_in_progress:
         return
     calibration_text_revision += 1
     calibration_text_dirty = device_id is None
@@ -970,6 +972,46 @@ def save_calibration_file(event) -> None:
 @when("click", "#calibration_file_load")
 def choose_calibration_file(event) -> None:
     document.getElementById("calibration_file_input").click()
+
+
+@when("click", "#calibration_clear")
+async def clear_calibration(event) -> None:
+    global calibration_clear_in_progress, calibration_text_dirty, calibration_text_revision
+    global pending_calibration_file, prototype_dialog_busy
+    if prototype_dialog_busy or connection_in_progress:
+        return
+    if demo_source is not None or web_serial is None or not vna_sweep_supported:
+        storage_status("Connect a supported VNA to clear its calibration.")
+        return
+    prototype_dialog_busy = True
+    calibration_clear_in_progress = True
+    update_prototype_standard_controls()
+    try:
+        identity = device_id
+        pending_calibration_file = None
+        calibration_measurements.clear()
+        calibration_text_revision += 1
+        calibration_text_dirty = False
+        document.getElementById("calibration_text").value = ""
+        for name in STANDARDS:
+            document.getElementById(f"{name}_show").checked = False
+        if identity is not None:
+            for part in (*STANDARDS, "text"):
+                queue_calibration_storage(part, None)
+        update_sol_calibration()
+        update_prototype_standard_controls()
+        if identity is None:
+            storage_status("Calibration cleared in memory; VNA ID is unavailable, so saved data could not be checked.")
+        else:
+            await storage_tasks[identity]
+            if any((identity, part) in storage_errors for part in (*STANDARDS, "text")):
+                report_storage_status(identity, "Calibration could not be fully cleared from this browser.")
+            else:
+                report_storage_status(identity, "Calibration cleared from this browser.")
+    finally:
+        calibration_clear_in_progress = False
+        prototype_dialog_busy = False
+        update_prototype_standard_controls()
 
 
 @when("change", "#calibration_file_input")
