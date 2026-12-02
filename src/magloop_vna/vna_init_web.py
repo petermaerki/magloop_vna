@@ -6,8 +6,12 @@ device identification, feature probes, sweep setup, and FIFO reads.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from .serial_log import SERIAL_LOG
-from .serial_web import WebSerial
+
+if TYPE_CHECKING:
+    from .vna import AsyncSerialIO
 
 # (comment, command, number of bytes in the answer)
 INIT_SEQUENCE: tuple[tuple[str, bytes, int], ...] = (
@@ -37,7 +41,7 @@ FIFO_START_COMMAND = bytes.fromhex("20 30 00")
 SWEEP_DATAPOINT_SIZE = 32
 
 
-async def run_init_sequence(serial: WebSerial) -> list[bytes]:
+async def run_init_sequence(serial: AsyncSerialIO) -> list[bytes]:
     """Send the init commands and return the answers."""
     answers: list[bytes] = []
     for comment, command, answer_size in INIT_SEQUENCE:
@@ -49,7 +53,7 @@ async def run_init_sequence(serial: WebSerial) -> list[bytes]:
 
 
 async def run_sweep_sequence(
-    serial: WebSerial,
+    serial: AsyncSerialIO,
     datapoints: int = 27,
 ) -> bytes:
     """Configure and read one 32-byte-per-point LiteVNA sweep."""

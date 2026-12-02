@@ -22,11 +22,14 @@ from magloop_vna.vna_init_web import (
 
 if TYPE_CHECKING:
     from magloop_vna.dataclasses_SAA2 import SweepDatapoint
-    from magloop_vna.serial_web import WebSerial
+    from magloop_vna.vna import AsyncSerialTransport
 
 SEGMENTS = 10
 POINTS_PER_SEGMENT = 33
-MAX_FIFO_SWEEPS = 3
+MAX_FIFO_READS = 3
+PROTOCOL_WRITE_DELAY_S = 0.05
+PROTOCOL_SETUP_WRITES = 3
+PROTOCOL_FIFO_READ_WRITES = 1
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,14 @@ class CalibrationMeasurement:
 
 class IncompleteSweepError(ValueError):
     """The FIFO response was complete but did not contain every frequency."""
+
+
+async def _write_protocol_command(
+    serial: "AsyncSerialTransport", command: bytes
+) -> None:
+    # Match NanoVNA Saver's 50 ms pacing; tight writes can leave stale V2 FIFO records.
+    await serial.write(command)
+    await asyncio.sleep(PROTOCOL_WRITE_DELAY_S)
 
 
 def calibration_measurement(
@@ -137,8 +148,18 @@ def calibration_grid() -> tuple[SweepSegment, ...]:
 
 
 async def run_calibration_segment(
-    serial: "WebSerial", segment: SweepSegment
+    serial: "AsyncSerialTransport",
+    segment: SweepSegment,
+    *,
+    timeout_s: float = 30.0,
 ) -> CalibrationMeasurement:
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        raise ValueError("timeout_s must be a finite positive number")
     start, step, points = segment.start_hz, segment.step_hz, segment.points
     command = (
         b"\x23\x00"
@@ -149,26 +170,57 @@ async def run_calibration_segment(
         + points.to_bytes(2, "little")
         + b"\x21\x22\x01\x00"
     )
-    await serial.write(command)
-    await serial.write(FIFO_PREPARE_COMMAND)
-    await serial.write(FIFO_START_COMMAND)
+    await _write_protocol_command(serial, command)
+    await _write_protocol_command(serial, FIFO_PREPARE_COMMAND)
+    await _write_protocol_command(serial, FIFO_START_COMMAND)
+    # The sweep settings stay fixed after the FIFO clear, so batches can be merged by index.
     seen: dict[int, SweepDatapoint] = {}
-    for attempt in range(MAX_FIFO_SWEEPS):
-        await serial.write(bytes((0x18, 0x30, points)))
-        payload = await serial.read_exactly(points * SWEEP_DATAPOINT_SIZE, timeout=30)
+    observed_invalid_indices: set[int] = set()
+    missing: list[int] = list(range(points))
+    for attempt in range(MAX_FIFO_READS):
+        invalid_indices: set[int] = set()
+        duplicate_indices: set[int] = set()
+        await _write_protocol_command(serial, bytes((0x18, 0x30, points)))
+        payload = await serial.read_exactly(
+            points * SWEEP_DATAPOINT_SIZE,
+            timeout=timeout_s,
+        )
         for point in SweepData.factory(payload):
-            if not 0 <= point.freq_index < points:
-                raise ValueError(f"Invalid VNA frequency index: {point.freq_index}")
-            seen[point.freq_index] = point
-        if len(seen) == points:
-            return calibration_measurement(list(seen.values()), start, step, points)
+            index = point.freq_index
+            if not 0 <= index < points:
+                invalid_indices.add(index)
+                continue
+            if index in seen:
+                duplicate_indices.add(index)
+            else:
+                seen[index] = point
+            if len(seen) == points:
+                return calibration_measurement(list(seen.values()), start, step, points)
         missing = sorted(set(range(points)) - seen.keys())
-        if attempt + 1 < MAX_FIFO_SWEEPS:
-            SERIAL_LOG.comment(
-                f"VNA segment at {start} Hz missing frequency indices {missing}; "
-                "reading more FIFO records"
+        observed_invalid_indices.update(invalid_indices)
+        if attempt + 1 < MAX_FIFO_READS:
+            ignored = (
+                f"; ignored out-of-range indexes {sorted(invalid_indices)}"
+                if invalid_indices
+                else ""
             )
+            repeated = (
+                f"; repeated indexes {sorted(duplicate_indices)}"
+                if duplicate_indices
+                else ""
+            )
+            SERIAL_LOG.comment(
+                f"VNA segment at {start} Hz attempt {attempt + 1} returned "
+                f"missing indexes {missing}{ignored}{repeated}; "
+                "reading the next FIFO batch"
+            )
+    if observed_invalid_indices:
+        raise ValueError(
+            f"Sweep at {start} Hz received invalid VNA frequency indexes "
+            f"{sorted(observed_invalid_indices)}; missing frequency indexes "
+            f"{missing} after {MAX_FIFO_READS} FIFO reads"
+        )
     raise ValueError(
         f"Sweep at {start} Hz missing frequency indices {missing} "
-        f"after {MAX_FIFO_SWEEPS} FIFO reads"
+        f"after {MAX_FIFO_READS} FIFO reads"
     )

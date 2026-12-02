@@ -23,11 +23,12 @@ class FakeSerial:
     async def write(self, payload: bytes) -> None:
         self.writes.append(payload)
 
-    async def read_exactly(self, size: int) -> bytes:
-        del size
+    async def read_exactly(self, size: int, timeout: float = 3.0) -> bytes:
+        del timeout
         expected = self.answer_sizes[self.answer_index]
         self.answer_index += 1
-        return bytes(expected) if expected <= 255 else bytes(expected)[0:0]
+        assert size == expected
+        return bytes(size)
 
 
 def test_init_sequence_replays_all_initial_commands() -> None:
@@ -40,13 +41,6 @@ def test_init_sequence_replays_all_initial_commands() -> None:
 
 def test_sweep_sequence_replays_set_sweep_and_fifo_commands() -> None:
     serial = FakeSerial([864])
-
-    async def read_exactly(size: int) -> bytes:
-        assert size == 864
-        serial.answer_index += 1
-        return bytes(b"\x00" * size)
-
-    serial.read_exactly = read_exactly
     payload = asyncio.run(run_sweep_sequence(serial))
 
     assert len(payload) == 864

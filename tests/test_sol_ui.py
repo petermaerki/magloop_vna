@@ -11,13 +11,15 @@ import numpy as np
 import pytest
 import resources
 from matplotlib.figure import Figure
-from resources import smith_chart
+from resources import smith_chart, vna_backend, vna_connection_ui
+from resources.calibration_store import decode_measurement, decode_text
 from resources.calibration_sweep import (
     CalibrationMeasurement,
     IncompleteSweepError,
     SweepSegment,
 )
 
+from magloop_vna.vna import DeviceInfo, SweepResult
 from magloop_vna.vna_scan_peter import ScanState
 
 
@@ -66,9 +68,33 @@ def ui(monkeypatch: pytest.MonkeyPatch):
     return module, element
 
 
-@pytest.mark.parametrize(("name", "impedance"), [("open", "∞Ω"), ("short", "0Ω"), ("load", "50Ω")])
+def install_binary_v2_test_device(module) -> None:
+    module.vna_device = vna_backend.BinaryV2Device(
+        module.web_serial,
+        DeviceInfo(
+            model="test binary-V2 device",
+            protocol="binary-v2",
+            firmware_version="1.2",
+            serial_number="test-vna",
+        ),
+    )
+
+
+def patch_vna_test_backend(monkeypatch, init, segment) -> None:
+    async def sweep_segment(serial, request, *, timeout_s):
+        return await segment(serial, request)
+
+    monkeypatch.setattr(vna_backend, "run_init_sequence", init)
+    monkeypatch.setattr(vna_backend, "run_calibration_segment", sweep_segment)
+
+
+@pytest.mark.parametrize(
+    ("name", "impedance"), [("open", "∞Ω"), ("short", "0Ω"), ("load", "50Ω")]
+)
 @pytest.mark.parametrize("already_saved", [True, False])
-def test_live_checkbox_opens_dialog_and_cancel_keeps_actual_state(ui, name, impedance, already_saved) -> None:
+def test_live_checkbox_opens_dialog_and_cancel_keeps_actual_state(
+    ui, name, impedance, already_saved
+) -> None:
     module, element = ui
     dialog = element("prototype_dialog")
     dialog.showModal = MagicMock()
@@ -83,10 +109,16 @@ def test_live_checkbox_opens_dialog_and_cancel_keeps_actual_state(ui, name, impe
     target.checked = not already_saved
     module.change_prototype_checkbox(SimpleNamespace(target=target))
     dialog.showModal.assert_called_once()
-    assert element("prototype_dialog_title").innerText == f"{name.upper()} {impedance} calibration"
+    assert (
+        element("prototype_dialog_title").innerText
+        == f"{name.upper()} {impedance} calibration"
+    )
     assert element("prototype_dialog_setup_standard").innerText == name.upper()
     assert element("prototype_dialog_schematic").src == f"./static/{name}-reference.png"
-    assert element("prototype_dialog_schematic").alt == f"{name.upper()} calibration reference"
+    assert (
+        element("prototype_dialog_schematic").alt
+        == f"{name.upper()} calibration reference"
+    )
     assert dialog.returnValue == "cancel"
     assert target.checked == already_saved
     assert label.hidden == (not already_saved)
@@ -107,20 +139,26 @@ def test_bar_help_tracks_visible_bars_and_hides_when_missing(ui) -> None:
         ("resonance-resistance-bar", 410, 320),
         ("resonance-tuning-bar", 810, 320),
     ):
-        element(bar).getBoundingClientRect.return_value = SimpleNamespace(right=right, top=top)
+        element(bar).getBoundingClientRect.return_value = SimpleNamespace(
+            right=right, top=top
+        )
     module.update_bar_help_positions()
     assert element("resistance_bar_help").style.left == "50.0%"
     assert element("tuning_bar_help").style.left == "100.0%"
     assert element("resistance_bar_help").style.top == "75.0%"
     assert not element("resistance_bar_help").hidden
     assert not element("tuning_bar_help").hidden
-    module.document.getElementById = lambda name: False if name.startswith("resonance-") else element(name)
+    module.document.getElementById = lambda name: (
+        False if name.startswith("resonance-") else element(name)
+    )
     module.update_bar_help_positions()
     assert element("resistance_bar_help").hidden
     assert element("tuning_bar_help").hidden
 
 
-def test_demo_uses_recorded_data_without_changing_real_calibration(ui, monkeypatch) -> None:
+def test_demo_uses_recorded_data_without_changing_real_calibration(
+    ui, monkeypatch
+) -> None:
     module, element = ui
     root = Path(__file__).parents[1]
     monkeypatch.setattr(module, "DEMO_DIR", root / "demo")
@@ -142,20 +180,33 @@ def test_demo_uses_recorded_data_without_changing_real_calibration(ui, monkeypat
     assert not element("calibration_controls").disabled
     assert element("calibration_file_load").disabled
     assert element("calibration_text").readOnly
-    assert all(element(f"prototype_{name}").checked for name in ("short", "open", "load"))
-    assert all(not element(f"{name}_show_label").hidden for name in ("short", "open", "load"))
+    assert all(
+        element(f"prototype_{name}").checked for name in ("short", "open", "load")
+    )
+    assert all(
+        not element(f"{name}_show_label").hidden for name in ("short", "open", "load")
+    )
     element("short_show").checked = True
     module.update_smith_chart()
-    assert module.smith_chart_svg.call_args.args[1] == {"short": module.demo_measurements["short"]}
+    assert module.smith_chart_svg.call_args.args[1] == {
+        "short": module.demo_measurements["short"]
+    }
 
     module.prototype_pending_id = "prototype_short"
     asyncio.run(module.confirm_prototype_dialog(None))
     element("prototype_dialog").close.assert_called_once_with("ok")
     assert module.calibration_measurements == {"short": real}
 
-    module.apply_sol = MagicMock(side_effect=AssertionError("demo must not be corrected"))
+    module.apply_sol = MagicMock(
+        side_effect=AssertionError("demo must not be corrected")
+    )
     import resources.resonance_search as adapter
-    monkeypatch.setattr(adapter, "apply_sol", MagicMock(side_effect=AssertionError("demo must not be corrected")))
+
+    monkeypatch.setattr(
+        adapter,
+        "apply_sol",
+        MagicMock(side_effect=AssertionError("demo must not be corrected")),
+    )
     for _ in range(3):
         module.run_demo_sweep_cycle(module.demo_source)
     noise.assert_not_called()
@@ -165,7 +216,9 @@ def test_demo_uses_recorded_data_without_changing_real_calibration(ui, monkeypat
     measurement = module.latest_measurement
     frequencies = np.asarray(measurement.frequencies_hz, dtype=float)
     shift = 0.2 * (frequencies[1] - frequencies[0])
-    assert measurement.s11_raw == pytest.approx(module.demo_source.measure(frequencies + shift))
+    assert measurement.s11_raw == pytest.approx(
+        module.demo_source.measure(frequencies + shift)
+    )
     assert measurement.s11_raw != pytest.approx(module.demo_source.measure(frequencies))
     assert frequencies[0] >= module.demo_source.f_min_hz
     assert frequencies[-1] <= module.demo_source.f_max_hz
@@ -183,7 +236,9 @@ def test_demo_uses_recorded_data_without_changing_real_calibration(ui, monkeypat
     assert not element("prototype_vna").disabled
 
 
-def test_demo_reports_missing_files_without_replacing_calibration(ui, monkeypatch, tmp_path) -> None:
+def test_demo_reports_missing_files_without_replacing_calibration(
+    ui, monkeypatch, tmp_path
+) -> None:
     module, element = ui
     monkeypatch.setattr(module, "DEMO_DIR", tmp_path)
     element("prototype_demo").checked = True
@@ -248,7 +303,9 @@ def test_demo_cannot_start_during_serial_port_selection(ui) -> None:
 @pytest.mark.parametrize("noise", [-0.2, 0.2])
 def test_demo_noise_stays_inside_recording(ui, monkeypatch, noise) -> None:
     module, _ = ui
-    source = SimpleNamespace(f_min_hz=100.0, f_max_hz=200.0, measure=MagicMock(return_value=np.zeros(11)))
+    source = SimpleNamespace(
+        f_min_hz=100.0, f_max_hz=200.0, measure=MagicMock(return_value=np.zeros(11))
+    )
     search = SimpleNamespace(
         state=ScanState.GOOD_SCAN,
         next_segments=lambda: (SweepSegment(100, 10, 11),),
@@ -277,9 +334,18 @@ def test_bar_help_links_to_description_sections() -> None:
     fragment, description = Elements(), Elements()
     fragment.feed((root / "resources/page_vna.html").read_text())
     description.feed((root / "description.html").read_text())
-    sections = {attrs.get("id") for tag, attrs in description.elements if tag == "section"}
-    for link_id, section in (("resistance_bar_help", "resistance"), ("tuning_bar_help", "frequency")):
-        link = next(attrs for tag, attrs in fragment.elements if tag == "a" and attrs.get("id") == link_id)
+    sections = {
+        attrs.get("id") for tag, attrs in description.elements if tag == "section"
+    }
+    for link_id, section in (
+        ("resistance_bar_help", "resistance"),
+        ("tuning_bar_help", "frequency"),
+    ):
+        link = next(
+            attrs
+            for tag, attrs in fragment.elements
+            if tag == "a" and attrs.get("id") == link_id
+        )
         assert link["href"] == f"./description.html#{section}"
         assert link["target"] == "magloop_vna_description"
         assert not {"noopener", "noreferrer"} & set(link.get("rel", "").split())
@@ -289,8 +355,12 @@ def test_bar_help_links_to_description_sections() -> None:
     assert all((root / image).is_file() for image in images)
 
 
-@pytest.mark.parametrize("connected,supported", [(False, False), (True, False), (True, True)])
-def test_standard_controls_require_supported_connection(ui, connected, supported) -> None:
+@pytest.mark.parametrize(
+    "connected,supported", [(False, False), (True, False), (True, True)]
+)
+def test_standard_controls_require_supported_connection(
+    ui, connected, supported
+) -> None:
     module, element = ui
     module.web_serial = object() if connected else None
     module.vna_sweep_supported = supported
@@ -298,7 +368,10 @@ def test_standard_controls_require_supported_connection(ui, connected, supported
     assert element("prototype_vna").checked == connected
     assert element("prototype_demo").disabled == connected
     assert element("calibration_controls").disabled == (not (connected and supported))
-    assert all(element(f"prototype_{name}").disabled == (not (connected and supported)) for name in ("short", "open", "load"))
+    assert all(
+        element(f"prototype_{name}").disabled == (not (connected and supported))
+        for name in ("short", "open", "load")
+    )
 
 
 def test_vna_info_toggles_actual_device_information(ui) -> None:
@@ -317,7 +390,9 @@ def test_vna_info_toggles_actual_device_information(ui) -> None:
 
 @pytest.mark.parametrize("name", ["short", "open", "load"])
 @pytest.mark.parametrize("outcome", ["success", "failure", "exception"])
-def test_dialog_waits_for_action_and_only_closes_on_success(ui, monkeypatch, name, outcome) -> None:
+def test_dialog_waits_for_action_and_only_closes_on_success(
+    ui, monkeypatch, name, outcome
+) -> None:
     module, element = ui
     dialog = element("prototype_dialog")
     module.prototype_pending_id = f"prototype_{name}"
@@ -336,7 +411,9 @@ def test_dialog_waits_for_action_and_only_closes_on_success(ui, monkeypatch, nam
             if outcome == "failure":
                 module.set_serial_output("Measurement failed")
                 return False
-            module.calibration_measurements[name] = CalibrationMeasurement((1, 3), (0j, 0j))
+            module.calibration_measurements[name] = CalibrationMeasurement(
+                (1, 3), (0j, 0j)
+            )
             return True
 
         monkeypatch.setattr(module, "calibration_save", action)
@@ -362,7 +439,9 @@ def test_dialog_waits_for_action_and_only_closes_on_success(ui, monkeypatch, nam
         assert element(f"prototype_{name}").checked
     else:
         dialog.close.assert_not_called()
-        assert ("device lost" if outcome == "exception" else "Measurement failed") in element("prototype_dialog_error").innerText
+        assert (
+            "device lost" if outcome == "exception" else "Measurement failed"
+        ) in element("prototype_dialog_error").innerText
     assert not module.prototype_dialog_busy
     assert element("prototype_dialog_wait").hidden
     assert not element("prototype_dialog_ok").disabled
@@ -373,9 +452,17 @@ def test_dialog_waits_for_action_and_only_closes_on_success(ui, monkeypatch, nam
 
 
 @pytest.mark.parametrize("init_fails", [False, True])
-def test_direct_connection_waits_for_device_identity_and_sweep_initialization(ui, monkeypatch, init_fails) -> None:
+@pytest.mark.parametrize("usb_id", [(0x0483, 0x5740), (0x1234, 0x5678)])
+def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
+    ui, monkeypatch, init_fails, usb_id
+) -> None:
     module, element = ui
-    port = SimpleNamespace(getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740))
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(
+            usbVendorId=usb_id[0],
+            usbProductId=usb_id[1],
+        )
+    )
     element("prototype_dialog").showModal = MagicMock()
 
     async def run():
@@ -397,17 +484,38 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(ui
             requests.append(port)
             return port
 
-        async def identity(_serial):
+        async def connect(_serial):
             identifying.set()
             await identity_ready.wait()
-            return SimpleNamespace(firmware="1.2.3", serial_number="test-vna")
 
-        async def init(_serial):
-            initializing.set()
-            await init_ready.wait()
-            if init_fails:
-                raise TimeoutError("VNA init timed out")
-            return []
+            class Device:
+                info = DeviceInfo(
+                    model="binary-v2 compatible test device",
+                    protocol="binary-v2",
+                    firmware_version="1.2.3",
+                    serial_number="test-vna",
+                    variant=2,
+                    protocol_version=1,
+                )
+
+                async def initialize(self):
+                    initializing.set()
+                    await init_ready.wait()
+                    if init_fails:
+                        raise TimeoutError("VNA init timed out")
+                    return ""
+
+                async def sweep(self, *, start_hz, stop_hz, points, timeout_s=None):
+                    frequencies = tuple(
+                        start_hz + i * (stop_hz - start_hz) // (points - 1)
+                        for i in range(points)
+                    )
+                    return SweepResult(frequencies, (0j,) * points)
+
+                async def close(self):
+                    pass
+
+            return Device()
 
         async def cycle(_serial, _result):
             await stop.wait()
@@ -417,10 +525,9 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(ui
             pass
 
         monkeypatch.setattr(module, "WebSerial", Serial)
-        monkeypatch.setattr(module, "read_vna_identity", identity)
+        monkeypatch.setattr(module, "connect_vna", connect)
         monkeypatch.setattr(module, "restore_settings", restore)
         monkeypatch.setattr(module, "restore_calibration", restore)
-        monkeypatch.setattr(module, "run_init_sequence", init)
         monkeypatch.setattr(module, "run_sweep_cycle", cycle)
         module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
         element("prototype_vna").checked = True
@@ -440,9 +547,16 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(ui
         element("prototype_dialog").close.assert_not_called()
         assert not element("prototype_vna").disabled
         assert element("prototype_vna").checked
+        assert module.vna_sweep_supported
         assert not element("prototype_vna_show_label").hidden
         assert not element("prototype_short").disabled
         assert "FW: 1.2.3. SN: test-vna." in element("serial_device_info").innerText
+        assert module.vna_diagnostic_report["support_status"]["protocol_implemented"]
+        assert any(
+            "Untested VNA model" in warning
+            for warning in module.vna_diagnostic_report["warnings"]
+        )
+        assert not element("download_vna_info").disabled
         if init_fails:
             assert "VNA init timed out" in element("serial_output").innerText
             assert not module.sweep_in_progress
@@ -454,7 +568,309 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(ui
     asyncio.run(run())
 
 
-def test_direct_connection_reports_unexpected_errors_and_unlocks_controls(ui, monkeypatch) -> None:
+@pytest.mark.parametrize("failure_stage", ["port_open", "identification"])
+def test_open_port_retries_transient_connection_failure(
+    ui, monkeypatch, failure_stage
+) -> None:
+    module, element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    requests = []
+    serial_instances = []
+    connect_calls = []
+    saved_settings = {}
+
+    class Store:
+        async def loadSetting(self, _name):
+            return ""
+
+        async def saveSetting(self, name, value):
+            saved_settings[name] = value
+
+    class Serial:
+        def __init__(self, _port):
+            self.closed = False
+            serial_instances.append(self)
+
+        async def open(self):
+            if failure_stage == "port_open" and len(serial_instances) == 1:
+                raise OSError("temporary open failure")
+
+        async def close(self):
+            self.closed = True
+
+    class Device:
+        info = DeviceInfo(
+            model="NanoVNA",
+            protocol="text-shell",
+            firmware_version="0.7.1",
+            serial_number=None,
+            model_key="nanovna",
+        )
+
+        async def close(self):
+            pass
+
+    async def request_port():
+        requests.append(port)
+        return port
+
+    async def connect(serial):
+        connect_calls.append(serial)
+        if failure_stage == "identification" and len(connect_calls) == 1:
+            raise TimeoutError("temporary probe timeout")
+        return Device()
+
+    async def restore(*_args):
+        pass
+
+    async def no_wait(_delay):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module, "restore_calibration", restore)
+    monkeypatch.setattr(module, "show_calibration", lambda: None)
+    monkeypatch.setattr(module.asyncio, "sleep", no_wait)
+    module.window.calibrationStore = Store()
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert asyncio.run(module.open_port())
+
+    assert requests == [port]
+    assert len(serial_instances) == 2
+    assert serial_instances[0].closed
+    assert not serial_instances[1].closed
+    assert len(connect_calls) == (1 if failure_stage == "port_open" else 2)
+    assert module.web_serial is serial_instances[1]
+    assert module.vna_device.info.model_key == "nanovna"
+    assert any(
+        "succeeded on attempt 2 of 3" in warning
+        for warning in module.vna_diagnostic_report["warnings"]
+    )
+    assert saved_settings[module.LAST_VNA_PORT_SETTING] == "0483:5740"
+
+
+@pytest.mark.parametrize(
+    ("authorized_port_count", "port_connected", "expected_method"),
+    [
+        (0, True, "user_selected"),
+        (1, True, "previously_authorized"),
+        (2, True, "user_selected"),
+        (1, False, "user_selected"),
+    ],
+)
+def test_open_port_reuses_only_one_matching_authorized_port(
+    ui, monkeypatch, authorized_port_count, port_connected, expected_method
+) -> None:
+    module, _element = ui
+    preferred_port = SimpleNamespace(
+        connected=port_connected,
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x04B4, usbProductId=0x0008)
+    )
+    picker_port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x04B4, usbProductId=0x0008)
+    )
+    authorized_ports = [preferred_port] * authorized_port_count
+    requests = []
+    serial_instances = []
+
+    class Store:
+        async def loadSetting(self, name):
+            assert name == module.LAST_VNA_PORT_SETTING
+            return "04b4:0008"
+
+        async def saveSetting(self, _name, _value):
+            pass
+
+    class Serial:
+        def __init__(self, port):
+            self.port = port
+            serial_instances.append(self)
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            pass
+
+    class Device:
+        info = DeviceInfo(
+            model="NanoVNA-V2",
+            protocol="text-shell",
+            firmware_version="1.2",
+            serial_number="test-vna",
+            model_key="nanovna",
+        )
+
+        async def close(self):
+            pass
+
+    async def get_ports():
+        return authorized_ports
+
+    async def request_port():
+        requests.append(True)
+        return picker_port
+
+    async def connect(_serial):
+        return Device()
+
+    async def restore(*_args):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module, "restore_calibration", restore)
+    monkeypatch.setattr(module, "show_calibration", lambda: None)
+    module.window.calibrationStore = Store()
+    module.window.navigator.serial = SimpleNamespace(
+        getPorts=get_ports, requestPort=request_port
+    )
+
+    asyncio.run(module._preload_previously_used_port())
+    assert asyncio.run(module.open_port())
+
+    expected_port = preferred_port if expected_method == "previously_authorized" else picker_port
+    assert serial_instances[0].port is expected_port
+    assert bool(requests) == (expected_method == "user_selected")
+    assert (
+        module.vna_diagnostic_report["connection"]["port_selection_method"]
+        == expected_method
+    )
+
+
+def test_open_port_times_out_when_selected_port_never_opens(
+    ui, monkeypatch
+) -> None:
+    module, _element = ui
+    opened_ports = []
+    closed_ports = []
+
+    class Serial:
+        def __init__(self, _port):
+            pass
+
+        async def open(self):
+            opened_ports.append(True)
+            await asyncio.Future()
+
+        async def close(self):
+            closed_ports.append(True)
+
+    async def request_port():
+        return SimpleNamespace(
+            getInfo=lambda: SimpleNamespace(usbVendorId=0x04B4, usbProductId=0x0008)
+        )
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(vna_connection_ui, "CONNECT_PORT_OPEN_TIMEOUT_S", 0.001)
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert not asyncio.run(
+        asyncio.wait_for(module.open_port(), timeout=2)
+    )
+    assert len(opened_ports) == module.MAX_CONNECT_ATTEMPTS
+    assert len(closed_ports) == module.MAX_CONNECT_ATTEMPTS
+
+
+def test_open_port_stops_after_three_transient_failures(ui, monkeypatch) -> None:
+    module, _element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    requests = []
+    serial_instances = []
+    connect_calls = []
+
+    class Serial:
+        def __init__(self, _port):
+            self.closed = False
+            serial_instances.append(self)
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            self.closed = True
+
+    async def request_port():
+        requests.append(port)
+        return port
+
+    async def connect(_serial):
+        connect_calls.append(None)
+        raise TimeoutError("temporary probe timeout")
+
+    async def restore(*_args):
+        pass
+
+    async def no_wait(_delay):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module.asyncio, "sleep", no_wait)
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert not asyncio.run(module.open_port())
+
+    assert requests == [port]
+    assert len(serial_instances) == 3
+    assert all(serial.closed for serial in serial_instances)
+    assert len(connect_calls) == 3
+    assert (
+        "failed after 3 attempts"
+        in module.vna_diagnostic_report["errors"][-1]["message"]
+    )
+
+
+def test_open_port_does_not_retry_an_unsupported_device(ui, monkeypatch) -> None:
+    module, _element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    serial_instances = []
+
+    class Serial:
+        def __init__(self, _port):
+            self.closed = False
+            serial_instances.append(self)
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            self.closed = True
+
+    async def request_port():
+        return port
+
+    async def connect(_serial):
+        raise vna_backend.UnsupportedVnaProtocolError("unknown device")
+
+    async def restore(*_args):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert not asyncio.run(module.open_port())
+
+    assert len(serial_instances) == 1
+    assert serial_instances[0].closed
+    assert "not supported" in module.vna_diagnostic_report["errors"][-1]["message"]
+
+
+def test_direct_connection_reports_unexpected_errors_and_unlocks_controls(
+    ui, monkeypatch
+) -> None:
     module, element = ui
     element("prototype_dialog").showModal = MagicMock()
 
@@ -464,14 +880,83 @@ def test_direct_connection_reports_unexpected_errors_and_unlocks_controls(ui, mo
     monkeypatch.setattr(module, "select_serial", fail)
     element("prototype_vna").checked = True
     asyncio.run(module.change_vna_connection(None))
-    assert "VNA connection failed: OSError: Device disconnected" in element("serial_output").innerText
+    assert (
+        "VNA connection failed: OSError: Device disconnected"
+        in element("serial_output").innerText
+    )
     assert not element("prototype_vna").disabled
     assert not element("prototype_vna").checked
     assert not module.prototype_dialog_busy
+    assert not element("download_vna_info").disabled
+    assert module.vna_diagnostic_report["errors"][-1]["message"] == (
+        "VNA connection failed: OSError: Device disconnected"
+    )
     element("prototype_dialog").showModal.assert_not_called()
 
 
-def test_unchecking_connect_finishes_sweep_and_closes_without_port_picker(ui, monkeypatch) -> None:
+def test_vna_info_button_is_hidden_until_a_connection_attempt(ui) -> None:
+    module, element = ui
+    button = element("download_vna_info")
+
+    module.update_prototype_standard_controls()
+    assert button.hidden
+
+    module._start_vna_diagnostics()
+    assert not button.hidden
+    assert not button.disabled
+
+
+def test_vna_info_download_includes_diagnostics_without_measurement_data(ui) -> None:
+    module, element = ui
+    module._start_vna_diagnostics()
+    module.vna_diagnostic_report["device_identity"] = {
+        "protocol_family": "binary-v2",
+        "variant": 2,
+        "protocol_version": 1,
+        "firmware": "1.2",
+        "serial_number": "1234-5678",
+        "model_key": None,
+    }
+    module.vna_diagnostic_report["support_status"] = {
+        "model_key": None,
+        "model_name": "binary-v2 compatible device (exact model unknown)",
+        "protocol_family": "binary-v2",
+        "protocol_implemented": True,
+        "hardware_tested": False,
+        "exact_model_identified": False,
+    }
+    module._record_vna_diagnostic_error("identification", "example failure")
+    module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
+
+    module.download_vna_info(None)
+
+    module.window.calibrationFiles.save.assert_called_once()
+    data, filename = module.window.calibrationFiles.save.call_args.args
+    report = json.loads(data)
+    assert filename == "magloop_vna HB9ISP VNA info binary_v2"
+    assert report["title"] == "magloop_vna HB9ISP VNA info"
+    assert report["device_identity"]["serial_number"] == "1234-5678"
+    assert report["errors"][0]["message"] == "example failure"
+    assert report["support_status"]["hardware_tested"] is False
+    assert {profile["key"] for profile in report["known_device_profiles"]} >= {
+        "saa2-v2",
+        "v2-plus4",
+        "litevna64",
+        "nanovna",
+        "nanovna-h",
+        "nanovna-h4",
+        "nanovna-f",
+        "nanovna-f-v2",
+        "nanovna-f-v3",
+    }
+    assert "sweeps" not in report
+    assert "calibration" not in report
+    assert "download started" in element("vna_info_status").innerText
+
+
+def test_unchecking_connect_finishes_sweep_and_closes_without_port_picker(
+    ui, monkeypatch
+) -> None:
     module, element = ui
     order = []
 
@@ -492,17 +977,21 @@ def test_unchecking_connect_finishes_sweep_and_closes_without_port_picker(ui, mo
             await release.wait()
             order.append("segment")
             return CalibrationMeasurement(
-                tuple(config.start_hz + i * config.step_hz for i in range(config.points)),
+                tuple(
+                    config.start_hz + i * config.step_hz for i in range(config.points)
+                ),
                 (0j,) * config.points,
             )
 
         picker = MagicMock(side_effect=AssertionError("port picker must not open"))
         module.window.navigator.serial = SimpleNamespace(requestPort=picker)
-        monkeypatch.setattr(module, "run_init_sequence", init)
-        monkeypatch.setattr(module, "run_calibration_segment", segment)
+        patch_vna_test_backend(monkeypatch, init, segment)
         module.web_serial = Serial()
+        install_binary_v2_test_device(module)
         module.vna_sweep_supported = True
-        module.calibration_measurements["short"] = CalibrationMeasurement((1, 3), (0j, 0j))
+        module.calibration_measurements["short"] = CalibrationMeasurement(
+            (1, 3), (0j, 0j)
+        )
         module.update_prototype_standard_controls()
         running = asyncio.create_task(module.run_sweep())
         await reading.wait()
@@ -547,7 +1036,10 @@ def test_disconnect_failure_is_reported_and_can_be_retried(ui) -> None:
     assert not module.vna_sweep_supported
     assert element("prototype_vna").checked
     assert not element("prototype_vna").disabled
-    assert "VNA disconnection failed: OSError: close failed" in element("serial_output").innerText
+    assert (
+        "VNA disconnection failed: OSError: close failed"
+        in element("serial_output").innerText
+    )
 
 
 def test_cancelled_port_picker_keeps_existing_connection_and_measurements(ui) -> None:
@@ -575,7 +1067,9 @@ def test_cancelled_port_picker_keeps_existing_connection_and_measurements(ui) ->
     assert not element("prototype_vna").disabled
 
 
-def test_reconnecting_waits_for_the_current_segment_before_closing_the_port(ui, monkeypatch) -> None:
+def test_reconnecting_waits_for_the_current_segment_before_closing_the_port(
+    ui, monkeypatch
+) -> None:
     module, _ = ui
     order = []
 
@@ -598,12 +1092,27 @@ def test_reconnecting_waits_for_the_current_segment_before_closing_the_port(ui, 
         async def init(_serial):
             return []
 
+        async def connect(serial):
+            return vna_backend.BinaryV2Device(
+                serial,
+                DeviceInfo(
+                    model="test binary-V2 device",
+                    protocol="binary-v2",
+                    firmware_version="1.2",
+                    serial_number=None,
+                    variant=2,
+                    protocol_version=1,
+                ),
+            )
+
         async def segment(_serial, config):
             reading.set()
             await release.wait()
             order.append("segment finished")
             return CalibrationMeasurement(
-                tuple(config.start_hz + i * config.step_hz for i in range(config.points)),
+                tuple(
+                    config.start_hz + i * config.step_hz for i in range(config.points)
+                ),
                 (0j,) * config.points,
             )
 
@@ -613,14 +1122,16 @@ def test_reconnecting_waits_for_the_current_segment_before_closing_the_port(ui, 
             release.set()
             return SimpleNamespace(getInfo=lambda: SimpleNamespace())
 
-        async def restore():
+        async def restore(*args):
             pass
 
         monkeypatch.setattr(module, "WebSerial", NewSerial)
-        monkeypatch.setattr(module, "run_init_sequence", init)
-        monkeypatch.setattr(module, "run_calibration_segment", segment)
+        monkeypatch.setattr(module, "connect_vna", connect)
+        patch_vna_test_backend(monkeypatch, init, segment)
         monkeypatch.setattr(module, "restore_settings", restore)
+        monkeypatch.setattr(module, "restore_calibration", restore)
         module.web_serial = OldSerial()
+        install_binary_v2_test_device(module)
         module.vna_sweep_supported = True
         module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
         running = asyncio.create_task(module.run_sweep())
@@ -633,10 +1144,14 @@ def test_reconnecting_waits_for_the_current_segment_before_closing_the_port(ui, 
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_failure(ui, monkeypatch, fail) -> None:
+def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_failure(
+    ui, monkeypatch, fail
+) -> None:
     module, element = ui
     segments = module.calibration_grid()
-    frequencies = tuple(s.start_hz + i * s.step_hz for s in segments for i in range(s.points))
+    frequencies = tuple(
+        s.start_hz + i * s.step_hz for s in segments for i in range(s.points)
+    )
     previous = CalibrationMeasurement(frequencies, (-1 + 0j,) * len(frequencies))
     module.calibration_measurements.update(
         short=previous,
@@ -647,6 +1162,7 @@ def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_f
     module.update_sol_calibration()
     assert module.sol_calibration is not None
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
     module.prototype_pending_id = "prototype_short"
     observed = []
@@ -666,8 +1182,7 @@ def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_f
             (-0.9 + 0j,) * config.points,
         )
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
+    patch_vna_test_backend(monkeypatch, init, segment)
 
     async def run():
         await module.confirm_prototype_dialog(None)
@@ -744,7 +1259,9 @@ def test_activation_text_edit_delete_and_remeasure_keep_overlays_raw(ui) -> None
     assert element("search_resonance").disabled
 
 
-def test_show_toggle_rescales_swr_frequency_axis(ui, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_show_toggle_rescales_swr_frequency_axis(
+    ui, monkeypatch: pytest.MonkeyPatch
+) -> None:
     module, element = ui
     figures = []
 
@@ -755,7 +1272,9 @@ def test_show_toggle_rescales_swr_frequency_axis(ui, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(smith_chart, "Figure", make_figure)
     module.smith_chart_svg = smith_chart.smith_chart_svg
-    module.latest_measurement = CalibrationMeasurement((13_800_000, 14_200_000), (0j, 0j))
+    module.latest_measurement = CalibrationMeasurement(
+        (13_800_000, 14_200_000), (0j, 0j)
+    )
     module.calibration_measurements["short"] = CalibrationMeasurement(
         (100_000, 100_000_000), (1 + 0j, 1 + 0j)
     )
@@ -770,7 +1289,9 @@ def test_show_toggle_rescales_swr_frequency_axis(ui, monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize("name", ["short", "open", "load"])
-def test_deleted_standard_disables_tracking_and_preserves_unchecked_state(ui, name) -> None:
+def test_deleted_standard_disables_tracking_and_preserves_unchecked_state(
+    ui, name
+) -> None:
     module, element = ui
     frequencies = (100_000, 100_000_000)
     measurements = {
@@ -855,18 +1376,24 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
         update_chart()
         if module.latest_measurement is not None:
             displayed.append(len(module.latest_measurement.frequencies_hz))
-            displayed_ranges.append(module.smith_chart_svg.call_args.kwargs["frequency_range_hz"])
-        if timing == "between_segments" and len(order) == clicked_at and saved_task is None:
+            displayed_ranges.append(
+                module.smith_chart_svg.call_args.kwargs["frequency_range_hz"]
+            )
+        if (
+            timing == "between_segments"
+            and len(order) == clicked_at
+            and saved_task is None
+        ):
             saved_task = asyncio.create_task(module.calibration_save("short"))
         if saved_task is not None and len(order) < clicked_at + 10:
             saved_during_partial.append("short" in module.calibration_measurements)
         if len(order) == clicked_at + 10:
             module.sweep_running = False
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
+    patch_vna_test_backend(monkeypatch, init, segment)
     monkeypatch.setattr(module, "update_smith_chart", chart)
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
 
     async def run():
@@ -875,15 +1402,14 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
 
     asyncio.run(run())
     assert len(order) == clicked_at + 10
-    assert order[:clicked_at] == order[clicked_at:clicked_at * 2]
+    assert order[:clicked_at] == order[clicked_at : clicked_at * 2]
     assert tuple(order[clicked_at:]) == module.calibration_grid()
     original_updates = clicked_at - (timing == "during_segment")
-    expected_displayed = (
-        list(range(33, 33 * (original_updates + 1), 33))
-        + list(range(33, 331, 33))
+    expected_displayed = list(range(33, 33 * (original_updates + 1), 33)) + list(
+        range(33, 331, 33)
     )
-    assert displayed[:len(expected_displayed)] == expected_displayed
-    assert displayed_ranges[:len(expected_displayed)] == (
+    assert displayed[: len(expected_displayed)] == expected_displayed
+    assert displayed_ranges[: len(expected_displayed)] == (
         [(100_000, 100_000_000)] * len(expected_displayed)
     )
     assert saved_during_partial and not any(saved_during_partial)
@@ -929,11 +1455,13 @@ def test_sweep_restarts_without_fixed_delay_and_yields_to_other_tasks(
                 yielded.append(other_task_ran.is_set())
                 module.sweep_running = False
 
-        monkeypatch.setattr(module, "run_init_sequence", init)
-        monkeypatch.setattr(module, "run_calibration_segment", segment)
-        monkeypatch.setattr(module, "calibration_grid", lambda: (SweepSegment(1, 1, 2),))
+        patch_vna_test_backend(monkeypatch, init, segment)
+        monkeypatch.setattr(
+            module, "calibration_grid", lambda: (SweepSegment(1, 1, 2),)
+        )
         monkeypatch.setattr(module, "update_smith_chart", chart)
         module.web_serial = object()
+        install_binary_v2_test_device(module)
         module.vna_sweep_supported = True
         worker = asyncio.create_task(other_task())
         await asyncio.wait_for(module.run_sweep(), timeout=1)
@@ -967,9 +1495,9 @@ def test_stopping_mid_sweep_does_not_save_partial_calibration(
             (-0.8 + 0j,) * 33,
         )
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
+    patch_vna_test_backend(monkeypatch, init, segment)
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
 
     async def run():
@@ -982,7 +1510,10 @@ def test_stopping_mid_sweep_does_not_save_partial_calibration(
     assert len(module.latest_measurement.frequencies_hz) == 33
     assert module.latest_frequency_range_hz == (100_000, 100_000_000)
     module.update_smith_chart()
-    assert module.smith_chart_svg.call_args.kwargs["frequency_range_hz"] == (100_000, 100_000_000)
+    assert module.smith_chart_svg.call_args.kwargs["frequency_range_hz"] == (
+        100_000,
+        100_000_000,
+    )
     assert "measurement failed" in element("serial_output").innerText
 
 
@@ -1013,13 +1544,15 @@ def test_incomplete_sweep_is_reported_and_retried_without_saving_partial(
         if len(order) == 5 and len(module.latest_measurement.frequencies_hz) == 4:
             module.sweep_running = False
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
-    monkeypatch.setattr(module, "calibration_grid", lambda: (
-        SweepSegment(1, 1, 2), SweepSegment(3, 1, 2)
-    ))
+    patch_vna_test_backend(monkeypatch, init, segment)
+    monkeypatch.setattr(
+        module,
+        "calibration_grid",
+        lambda: (SweepSegment(1, 1, 2), SweepSegment(3, 1, 2)),
+    )
     monkeypatch.setattr(module, "update_smith_chart", chart)
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
 
     async def run():
@@ -1047,9 +1580,9 @@ def test_serial_timeout_stops_sweep_without_retrying_unsynchronized_data(
         calls += 1
         raise TimeoutError("serial timeout")
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
+    patch_vna_test_backend(monkeypatch, init, segment)
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
     asyncio.run(module.run_sweep())
 
@@ -1063,13 +1596,27 @@ def test_serial_timeout_stops_sweep_without_retrying_unsynchronized_data(
     [
         (ScanState.INITIAL_SCAN, 14_123_456.7, 12_345.6, "-", "-", "14.123457 MHz"),
         (ScanState.ZOOM_SCAN, 14_123_456.7, 12_345.6, "-", "-", "14.123457 MHz"),
-        (ScanState.GOOD_SCAN, 14_123_456.7, 12_345.6, "14.123457", "12.346", "14.123457 MHz"),
+        (
+            ScanState.GOOD_SCAN,
+            14_123_456.7,
+            12_345.6,
+            "14.123457",
+            "12.346",
+            "14.123457 MHz",
+        ),
         (ScanState.GOOD_SCAN, 14_123_456.7, None, "14.123457", "-", "14.123457 MHz"),
         (ScanState.GOOD_SCAN, None, 12_345.6, "-", "-", "No resonance detected"),
     ],
 )
 def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
-    ui, monkeypatch: pytest.MonkeyPatch, state, frequency_hz, bandwidth_hz, found, bandwidth, status
+    ui,
+    monkeypatch: pytest.MonkeyPatch,
+    state,
+    frequency_hz,
+    bandwidth_hz,
+    found,
+    bandwidth,
+    status,
 ) -> None:
     module, element = ui
     frequencies = (100_000, 100_000_000)
@@ -1082,7 +1629,11 @@ def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
     search.state.value = "initial_scan"
     search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
     search.process.return_value = SimpleNamespace(
-        state_after=state, f_res=frequency_hz, bint_est=bandwidth_hz, circle_ok=True, tau_s=0.0
+        state_after=state,
+        f_res=frequency_hz,
+        bint_est=bandwidth_hz,
+        circle_ok=True,
+        tau_s=0.0,
     )
     calls = []
     statuses = []
@@ -1105,11 +1656,11 @@ def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
         if search.process.called:
             module.sweep_running = False
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
+    patch_vna_test_backend(monkeypatch, init, segment)
     monkeypatch.setattr(module, "ResonanceSearch", lambda calibration: search)
     monkeypatch.setattr(module, "update_smith_chart", chart)
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
     module.latest_frequency_range_hz = (100_000, 100_000_000)
 
@@ -1144,8 +1695,11 @@ def test_search_continues_when_text_is_edited_mid_scan(
     search.state.value = "initial_scan"
     search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
     search.process.return_value = SimpleNamespace(
-        state_after=ScanState.GOOD_SCAN, f_res=14_123_456, bint_est=12_345,
-        circle_ok=False, tau_s=None,
+        state_after=ScanState.GOOD_SCAN,
+        f_res=14_123_456,
+        bint_est=12_345,
+        circle_ok=False,
+        tau_s=None,
     )
     calls = []
 
@@ -1166,11 +1720,11 @@ def test_search_continues_when_text_is_edited_mid_scan(
         if search.process.called:
             module.sweep_running = False
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
+    patch_vna_test_backend(monkeypatch, init, segment)
     monkeypatch.setattr(module, "ResonanceSearch", lambda calibration: search)
     monkeypatch.setattr(module, "update_smith_chart", chart)
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
     asyncio.run(module.run_sweep())
 
@@ -1184,8 +1738,11 @@ def test_search_continues_when_text_is_edited_mid_scan(
 
 @pytest.mark.parametrize(
     ("state", "circle_ok", "has_model"),
-    [(ScanState.ZOOM_SCAN, True, False), (ScanState.GOOD_SCAN, False, False),
-     (ScanState.GOOD_SCAN, True, True)],
+    [
+        (ScanState.ZOOM_SCAN, True, False),
+        (ScanState.GOOD_SCAN, False, False),
+        (ScanState.GOOD_SCAN, True, True),
+    ],
 )
 def test_search_passes_only_good_circle_to_chart(
     ui, monkeypatch: pytest.MonkeyPatch, state, circle_ok, has_model
@@ -1199,7 +1756,11 @@ def test_search_passes_only_good_circle_to_chart(
     )
     module.update_sol_calibration()
     result = SimpleNamespace(
-        state_after=state, f_res=2_000_000.0, bint_est=10_000.0, circle_ok=circle_ok, tau_s=0.0
+        state_after=state,
+        f_res=2_000_000.0,
+        bint_est=10_000.0,
+        circle_ok=circle_ok,
+        tau_s=0.0,
     )
     search = MagicMock()
     search.state.value = "zoom_scan"
@@ -1221,11 +1782,11 @@ def test_search_passes_only_good_circle_to_chart(
         if search.process.called:
             module.sweep_running = False
 
-    monkeypatch.setattr(module, "run_init_sequence", init)
-    monkeypatch.setattr(module, "run_calibration_segment", segment)
+    patch_vna_test_backend(monkeypatch, init, segment)
     monkeypatch.setattr(module, "ResonanceSearch", lambda calibration: search)
     monkeypatch.setattr(module, "update_smith_chart", chart)
     module.web_serial = object()
+    install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
     asyncio.run(module.run_sweep())
 
@@ -1264,7 +1825,9 @@ def test_invalid_resonance_model_reports_error_and_shows_measurements(ui) -> Non
     assert element("resonance_status").innerText == "Resonance search paused."
 
 
-def test_complete_calibration_starts_sweep_if_stopped(ui, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_complete_calibration_starts_sweep_if_stopped(
+    ui, monkeypatch: pytest.MonkeyPatch
+) -> None:
     module, _ = ui
     frequencies = (100_000, 100_000_000)
     module.calibration_measurements.update(
@@ -1350,7 +1913,9 @@ def test_settings_defaults_save_and_restore_without_device(ui) -> None:
         for value in ("", "0", "-1", "nan", "inf"):
             element("target_resonance").value = value
             module.change_target_resonance(None)
-            assert "positive finite number" in element("target_resonance_status").innerText
+            assert (
+                "positive finite number" in element("target_resonance_status").innerText
+            )
         assert records["target_resonance"] == "28.5"
 
     asyncio.run(run())
@@ -1369,7 +1934,9 @@ def test_target_frequency_updates_good_scan_tuning_bar(ui) -> None:
         module.latest_resonance = object()
         element("target_resonance").value = "7.12"
         module.change_target_resonance(None)
-        assert module.smith_chart_svg.call_args.kwargs["target_frequency_hz"] == 7_120_000
+        assert (
+            module.smith_chart_svg.call_args.kwargs["target_frequency_hz"] == 7_120_000
+        )
         await module.setting_tasks["target_resonance"]
         assert records["target_resonance"] == "7.12"
         calls = module.smith_chart_svg.call_count
@@ -1402,7 +1969,8 @@ def test_target_frequency_input_is_not_rewritten_while_editing(ui, monkeypatch) 
 
     field = Input()
     monkeypatch.setattr(
-        module.document, "getElementById",
+        module.document,
+        "getElementById",
         lambda name: field if name == "target_resonance" else element(name),
     )
     records = {}
@@ -1464,9 +2032,10 @@ def test_settings_concurrent_reads_writes_and_failures(ui) -> None:
         assert element("diagram_width").value == "750"
         assert element("smith_chart").style.width == "750px"
         assert element("target_resonance").value == str(module.TARGET_RESONANCE_MHZ)
-        assert "target_resonance could not be loaded" in element(
-            "settings_storage_status"
-        ).innerText
+        assert (
+            "target_resonance could not be loaded"
+            in element("settings_storage_status").innerText
+        )
         release_write.set()
         await module.setting_tasks["diagram_width"]
         assert records["diagram_width"] == "750"
@@ -1475,17 +2044,21 @@ def test_settings_concurrent_reads_writes_and_failures(ui) -> None:
         module.change_diagram_width(None)
         await module.setting_tasks["diagram_width"]
         assert "database unavailable" in element("settings_storage_status").innerText
-        assert "target_resonance could not be loaded" in element(
-            "settings_storage_status"
-        ).innerText
+        assert (
+            "target_resonance could not be loaded"
+            in element("settings_storage_status").innerText
+        )
         element("diagram_width").value = "900"
         module.change_diagram_width(None)
         await module.setting_tasks["diagram_width"]
         assert records["diagram_width"] == "900"
-        assert "database unavailable" not in element("settings_storage_status").innerText
-        assert "target_resonance could not be loaded" in element(
-            "settings_storage_status"
-        ).innerText
+        assert (
+            "database unavailable" not in element("settings_storage_status").innerText
+        )
+        assert (
+            "target_resonance could not be loaded"
+            in element("settings_storage_status").innerText
+        )
 
     asyncio.run(run())
 
@@ -1557,7 +2130,9 @@ def test_checkbox_restarts_initial_search(ui, monkeypatch, resume_before_stop) -
                 started.set()
                 await release.wait()
             return CalibrationMeasurement(
-                tuple(config.start_hz + i * config.step_hz for i in range(config.points)),
+                tuple(
+                    config.start_hz + i * config.step_hz for i in range(config.points)
+                ),
                 (0.25 + 0j,) * config.points,
             )
 
@@ -1566,9 +2141,9 @@ def test_checkbox_restarts_initial_search(ui, monkeypatch, resume_before_stop) -
                 module.sweep_running = False
                 completed.set()
 
-        monkeypatch.setattr(module, "run_init_sequence", init)
-        monkeypatch.setattr(module, "run_calibration_segment", segment)
+        patch_vna_test_backend(monkeypatch, init, segment)
         monkeypatch.setattr(module, "update_smith_chart", chart)
+        install_binary_v2_test_device(module)
         first = asyncio.create_task(module.run_sweep())
         await asyncio.wait_for(started.wait(), 2)
         module.latest_resonance = object()
@@ -1643,6 +2218,7 @@ def test_storage_restores_green_controls_and_deletes_on_standard_removal(ui) -> 
         "open": CalibrationMeasurement(frequencies, (1 + 0j,) * 2),
         "load": CalibrationMeasurement(frequencies, (0j,) * 2),
     }
+
     async def run():
         class Capture:
             def __init__(self, value):
@@ -1663,7 +2239,9 @@ def test_storage_restores_green_controls_and_deletes_on_standard_removal(ui) -> 
         module.change_calibration_text(None)
         await module.storage_tasks["device-A"]
         assert ("device-A", "text") in records
-        assert "saved in this browser" in element("calibration_storage_status").innerText
+        assert (
+            "saved in this browser" in element("calibration_storage_status").innerText
+        )
         module.reset_calibrations()
         await module.restore_calibration("device-B")
         assert not module.calibration_measurements
@@ -1762,7 +2340,9 @@ def test_text_edited_without_device_is_kept_for_later_persistence(ui) -> None:
 
 @pytest.mark.parametrize("timing", ["before_connection", "during_restore"])
 @pytest.mark.parametrize("description", ["new description", ""])
-def test_text_edits_are_saved_without_being_overwritten_by_restore(ui, timing, description) -> None:
+def test_text_edits_are_saved_without_being_overwritten_by_restore(
+    ui, timing, description
+) -> None:
     module, element = ui
     records = {"text": module.encode_text("previous description")}
 
@@ -1801,7 +2381,7 @@ def test_text_edits_are_saved_without_being_overwritten_by_restore(ui, timing, d
     asyncio.run(run())
     assert element("calibration_text").value == description
     assert not element("calibration_text").readOnly
-    assert module.decode_text(records["text"]) == description
+    assert decode_text(records["text"]) == description
     assert not module.calibration_text_dirty
 
 
@@ -1816,7 +2396,9 @@ def file_measurements() -> dict[str, CalibrationMeasurement]:
 
 
 @pytest.mark.parametrize("has_identity", [False, True])
-def test_calibration_file_load_save_and_device_persistence(ui, file_measurements, has_identity) -> None:
+def test_calibration_file_load_save_and_device_persistence(
+    ui, file_measurements, has_identity
+) -> None:
     module, element = ui
     data = module.encode_calibration_file(file_measurements, "file description")
     records = {}
@@ -1828,7 +2410,9 @@ def test_calibration_file_load_save_and_device_persistence(ui, file_measurements
             records[identity, part] = value
 
         async def load(self, identity, part):
-            raise AssertionError("Imported calibration must not be overwritten by old records")
+            raise AssertionError(
+                "Imported calibration must not be overwritten by old records"
+            )
 
     class File:
         name = "calibration.json"
@@ -1853,7 +2437,9 @@ def test_calibration_file_load_save_and_device_persistence(ui, file_measurements
         assert not element("calibration_text").readOnly
         assert module.sol_calibration is not None
         assert all(element(f"prototype_{name}").checked for name in file_measurements)
-        assert all(not element(f"{name}_show_label").hidden for name in file_measurements)
+        assert all(
+            not element(f"{name}_show_label").hidden for name in file_measurements
+        )
         assert not element("calibration_file_save").disabled
         assert file_input.value == ""
         if not has_identity:
@@ -1868,17 +2454,23 @@ def test_calibration_file_load_save_and_device_persistence(ui, file_measurements
     asyncio.run(run())
     assert module.pending_calibration_file is None
     for name in file_measurements:
-        assert module.decode_measurement(records["device-A", name]) == file_measurements[name]
-    assert module.decode_text(records["device-A", "text"]) == "file description"
+        assert decode_measurement(records["device-A", name]) == file_measurements[name]
+    assert decode_text(records["device-A", "text"]) == "file description"
     module.save_calibration_file(None)
-    exported_measurements, exported_text = module.decode_calibration_file(download.call_args.args[0])
+    exported_measurements, exported_text = module.decode_calibration_file(
+        download.call_args.args[0]
+    )
     assert exported_measurements == file_measurements
     assert exported_text == "file description"
     assert download.call_args.args[1] == "file description"
 
 
-@pytest.mark.parametrize("failure", ["invalid_json", "invalid_sol", "read_error", "text_edit"])
-def test_failed_file_import_preserves_current_calibration(ui, file_measurements, failure) -> None:
+@pytest.mark.parametrize(
+    "failure", ["invalid_json", "invalid_sol", "read_error", "text_edit"]
+)
+def test_failed_file_import_preserves_current_calibration(
+    ui, file_measurements, failure
+) -> None:
     module, element = ui
     module.web_serial = object()
     module.vna_sweep_supported = True
@@ -1914,7 +2506,9 @@ def test_failed_file_import_preserves_current_calibration(ui, file_measurements,
         "edited while reading" if failure == "text_edit" else "original description"
     )
     assert not module.storage_tasks
-    assert "Calibration file load failed" in element("calibration_file_status").innerText
+    assert (
+        "Calibration file load failed" in element("calibration_file_status").innerText
+    )
     assert file_input.value == ""
     assert not module.prototype_dialog_busy
     assert not element("prototype_vna").disabled
@@ -1932,10 +2526,15 @@ def test_file_selected_after_disconnect_is_not_loaded(ui) -> None:
     assert "Connect a supported VNA" in element("calibration_file_status").innerText
 
 
-def test_clear_calibration_waits_for_pending_writes_and_deletes_only_current_vna(ui, file_measurements) -> None:
+def test_clear_calibration_waits_for_pending_writes_and_deletes_only_current_vna(
+    ui, file_measurements
+) -> None:
     module, element = ui
     records = {
-        **{("device-A", name): module.encode_measurement(value) for name, value in file_measurements.items()},
+        **{
+            ("device-A", name): module.encode_measurement(value)
+            for name, value in file_measurements.items()
+        },
         ("device-A", "text"): module.encode_text("feedpoint"),
         ("device-B", "short"): "other device",
         ("settings", "target_resonance"): "14.1",
@@ -1988,7 +2587,10 @@ def test_clear_calibration_waits_for_pending_writes_and_deletes_only_current_vna
         assert module.pending_calibration_file is None
         assert not element("calibration_clear").disabled
         assert not element("calibration_text").readOnly
-        assert "Calibration cleared from this browser." in element("calibration_storage_status").innerText
+        assert (
+            "Calibration cleared from this browser."
+            in element("calibration_storage_status").innerText
+        )
         module.reset_calibrations()
         await module.restore_calibration("device-A")
         assert not module.calibration_measurements
@@ -2018,13 +2620,19 @@ def test_clear_calibration_reports_failure_and_can_retry(ui, file_measurements) 
         await module.clear_calibration(None)
         assert not module.calibration_measurements
         assert records == {("device-A", "short"): "saved"}
-        assert "could not be fully cleared" in element("calibration_storage_status").innerText
+        assert (
+            "could not be fully cleared"
+            in element("calibration_storage_status").innerText
+        )
         assert "storage unavailable" in element("calibration_storage_status").innerText
         assert not element("calibration_clear").disabled
         store.fail = False
         await module.clear_calibration(None)
         assert not records
-        assert "Calibration cleared from this browser." in element("calibration_storage_status").innerText
+        assert (
+            "Calibration cleared from this browser."
+            in element("calibration_storage_status").innerText
+        )
 
     asyncio.run(run())
 
@@ -2054,7 +2662,10 @@ def test_missing_storage_record_is_reported(ui) -> None:
 
     module.window.calibrationStore = Store()
     asyncio.run(module.restore_calibration("device-A"))
-    assert element("calibration_storage_status").innerText == "No saved calibration for this VNA."
+    assert (
+        element("calibration_storage_status").innerText
+        == "No saved calibration for this VNA."
+    )
     assert not module.calibration_measurements
     assert module.sol_calibration is None
 

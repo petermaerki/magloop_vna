@@ -1,6 +1,6 @@
 import asyncio
 from struct import pack
-from unittest.mock import call, create_autospec
+from unittest.mock import AsyncMock, call, create_autospec
 
 import pytest
 from resources import calibration_sweep
@@ -24,8 +24,12 @@ def test_log_grid_has_exact_endpoints_and_maximum_ratio() -> None:
     assert len({segment.step_hz for segment in segments}) == 10
 
 
-def test_calibration_segments_configure_and_read_actual_frequencies() -> None:
+def test_calibration_segments_configure_and_read_actual_frequencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     serial = create_autospec(WebSerial, instance=True)
+    sleep = AsyncMock()
+    monkeypatch.setattr(calibration_sweep.asyncio, "sleep", sleep)
     serial.read_exactly.return_value = b"".join(
         pack("<iiiiiihxxxxxx", 100, 0, index, 0, 0, 0, index)
         for index in range(33)
@@ -54,13 +58,20 @@ def test_calibration_segments_configure_and_read_actual_frequencies() -> None:
         )
         assert measurement.s11_raw == tuple(complex(i / 100) for i in range(33))
     assert serial.read_exactly.await_args_list == [call(1056, timeout=30)] * 10
+    assert sleep.await_args_list == [
+        call(calibration_sweep.PROTOCOL_WRITE_DELAY_S)
+    ] * 40
 
 
-def test_segment_reads_more_fifo_records_for_missing_indices() -> None:
+def test_segment_accumulates_valid_indexes_across_fifo_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     serial = create_autospec(WebSerial, instance=True)
+    sleep = AsyncMock()
+    monkeypatch.setattr(calibration_sweep.asyncio, "sleep", sleep)
     serial.read_exactly.side_effect = [
         b"".join(pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in indices)
-        for indices in ((0, 1, 1, 3), (2, 3, 0, 1))
+        for indices in ((0, 1, 3, 0), (1, 2, 3, 0))
     ]
 
     measurement = asyncio.run(
@@ -71,24 +82,83 @@ def test_segment_reads_more_fifo_records_for_missing_indices() -> None:
 
     assert measurement.frequencies_hz == (1_000_000, 1_010_000, 1_020_000, 1_030_000)
     assert measurement.s11_raw == (0j, 0.01 + 0j, 0.02 + 0j, 0.03 + 0j)
-    assert serial.write.await_args_list[-2:] == [call(b"\x18\x30\x04")] * 2
-    assert len(serial.write.await_args_list) == 5
+    expected_attempt = [
+        serial.write.await_args_list[0],
+        call(bytes(8)),
+        call(b"\x20\x30\x00"),
+        call(b"\x18\x30\x04"),
+    ]
+    assert serial.write.await_args_list == [*expected_attempt, call(b"\x18\x30\x04")]
     assert serial.read_exactly.await_args_list == [call(128, timeout=30)] * 2
+    assert sleep.await_args_list == [
+        *([call(calibration_sweep.PROTOCOL_WRITE_DELAY_S)] * 4),
+        call(calibration_sweep.PROTOCOL_WRITE_DELAY_S),
+    ]
 
 
-def test_segment_reports_indices_still_missing_after_fifo_retries() -> None:
+def test_segment_returns_when_all_indexes_are_seen_in_one_batch() -> None:
     serial = create_autospec(WebSerial, instance=True)
     serial.read_exactly.return_value = b"".join(
-        pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in (0, 1, 1, 3)
+        pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i)
+        for i in (2, 3, 0, 1)
     )
 
-    with pytest.raises(ValueError, match=r"missing.*2"):
+    measurement = asyncio.run(
+        calibration_sweep.run_calibration_segment(
+            serial, calibration_sweep.SweepSegment(1_000_000, 10_000, 4)
+        )
+    )
+
+    assert measurement.frequencies_hz == (1_000_000, 1_010_000, 1_020_000, 1_030_000)
+    assert serial.read_exactly.await_count == 1
+
+
+def test_segment_skips_invalid_indexes_while_collecting() -> None:
+    serial = create_autospec(WebSerial, instance=True)
+    serial.read_exactly.side_effect = [
+        b"".join(
+            pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i)
+            for i in (99, 0, 1, 2)
+        ),
+        b"".join(
+            pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i)
+            for i in (3, 0, 1, 2)
+        ),
+    ]
+
+    measurement = asyncio.run(
+        calibration_sweep.run_calibration_segment(
+            serial, calibration_sweep.SweepSegment(1_000_000, 10_000, 4)
+        )
+    )
+
+    assert measurement.frequencies_hz == (1_000_000, 1_010_000, 1_020_000, 1_030_000)
+    assert serial.read_exactly.await_count == 2
+    assert len(serial.write.await_args_list) == (
+        calibration_sweep.PROTOCOL_SETUP_WRITES + 2
+    )
+
+
+def test_segment_fails_when_indexes_are_still_missing_after_fifo_reads() -> None:
+    serial = create_autospec(WebSerial, instance=True)
+    serial.read_exactly.side_effect = [
+        b"".join(
+            pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in indices
+        )
+        for indices in ((0, 1, 3, 3), (0, 1, 3, 3), (0, 1, 3, 3))
+    ]
+
+    with pytest.raises(ValueError, match=r"after 3 FIFO reads"):
         asyncio.run(
             calibration_sweep.run_calibration_segment(
                 serial, calibration_sweep.SweepSegment(1_000_000, 10_000, 4)
             )
         )
-    assert serial.read_exactly.await_count == 3
+    assert serial.read_exactly.await_count == calibration_sweep.MAX_FIFO_READS
+    assert len(serial.write.await_args_list) == (
+        calibration_sweep.PROTOCOL_SETUP_WRITES
+        + calibration_sweep.MAX_FIFO_READS
+    )
 
 
 def test_segment_rejects_invalid_fifo_index() -> None:
@@ -97,13 +167,13 @@ def test_segment_rejects_invalid_fifo_index() -> None:
         pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in (0, 1, 4, 3)
     )
 
-    with pytest.raises(ValueError, match="Invalid VNA frequency index: 4"):
+    with pytest.raises(ValueError, match="invalid VNA frequency indexes"):
         asyncio.run(
             calibration_sweep.run_calibration_segment(
                 serial, calibration_sweep.SweepSegment(1_000_000, 10_000, 4)
             )
         )
-    assert serial.read_exactly.await_count == 1
+    assert serial.read_exactly.await_count == calibration_sweep.MAX_FIFO_READS
 
 
 @pytest.mark.parametrize(

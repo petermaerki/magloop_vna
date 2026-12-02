@@ -1,7 +1,8 @@
 import asyncio
-import math
 import random
+from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from js import document, window
@@ -10,8 +11,6 @@ from resources import lazyload
 from resources.calibration_store import (
     STANDARDS,
     decode_calibration_file,
-    decode_measurement,
-    decode_text,
     encode_calibration_file,
     encode_measurement,
     encode_text,
@@ -21,21 +20,35 @@ from resources.calibration_sweep import (
     CalibrationMeasurement,
     IncompleteSweepError,
     calibration_grid,
-    run_calibration_segment,
 )
 from resources.default import DIAGRAM_WIDTH_PX, TARGET_RESONANCE_MHZ
 from resources.resonance_search import ResonanceSearch
 from resources.smith_chart import smith_chart_svg
 from resources.sol_calibration import SolCalibration, apply_sol, calculate_sol
-from resources.vna_identity import read_vna_identity
+from resources.vna_backend import UnsupportedVnaProtocolError, connect_vna
+from resources.vna_calibration_storage_ui import VnaCalibrationStorageUi
+from resources.vna_connection_ui import (
+    MAX_CONNECT_ATTEMPTS,
+    open_and_identify_vna,
+)
+from resources.vna_diagnostics_ui import (
+    create_diagnostic_report,
+    record_error,
+    record_warning,
+    serialize_diagnostic_report,
+)
+from resources.vna_settings_ui import VnaSettingsUi
+from resources.vna_support import VNA_DEVICE_PROFILES, get_vna_support_status
 
 from magloop_vna import main
 from magloop_vna.dataclasses_SAA2 import SweepData
 from magloop_vna.serial_web import WebSerial
-from magloop_vna.vna_init_web import run_init_sequence
+from magloop_vna.vna import VnaDevice
 from magloop_vna.vna_scan_peter import FileDataSource, ScanResult, ScanState
 
 web_serial: WebSerial | None = None
+vna_device: VnaDevice | None = None
+vna_diagnostic_report: dict[str, Any] | None = None
 sweep_running = False
 sweep_in_progress = False
 sweep_task: asyncio.Task[None] | None = None
@@ -51,13 +64,6 @@ latest_resonance: ScanResult | None = None
 sol_calibration: SolCalibration | None = None
 resonance_search: ResonanceSearch | None = None
 device_id: str | None = None
-storage_revisions: dict[tuple[str, str], int] = {}
-storage_tasks: dict[str, asyncio.Task[None]] = {}
-storage_errors: dict[tuple[str, str], str] = {}
-setting_edits: dict[str, int] = {}
-setting_revisions: dict[str, int] = {}
-setting_tasks: dict[str, asyncio.Task[None]] = {}
-setting_errors: dict[str, str] = {}
 target_resonance_mhz = TARGET_RESONANCE_MHZ
 calibration_text_revision = 0
 calibration_text_dirty = False
@@ -68,9 +74,23 @@ calibration_clear_in_progress = False
 connection_in_progress = False
 demo_source: FileDataSource | None = None
 demo_measurements: dict[str, CalibrationMeasurement] = {}
+previously_used_port: Any | None = None
+previous_port_lookup_ready = False
 demo_previous_text = ""
 demo_previous_visibility = (True, True)
 demo_previous_shown: dict[str, bool] = {}
+
+
+def _set_target_resonance(value: float) -> None:
+    global target_resonance_mhz
+    target_resonance_mhz = value
+
+
+settings_ui = VnaSettingsUi(document, window, _set_target_resonance)
+setting_edits = settings_ui.edits
+setting_revisions = settings_ui.revisions
+setting_tasks = settings_ui.tasks
+setting_errors = settings_ui.errors
 
 DEMO_DIR = Path("demo")
 DEMO_S1P = "20261102_1503_tubby_indoor_saa2_14p1MHz.s1p"
@@ -85,10 +105,119 @@ KNOWN_USB_DEVICES = {
     (0x16C0, 0x0483): "AVNA",
     (0x04B4, 0x0008): "NanoVNA-V2",
 }
-
+LAST_VNA_PORT_SETTING = "last_vna_port_usb_ids"
 
 def set_serial_output(text: str) -> None:
     document.getElementById("serial_output").innerText = text
+
+
+def _usb_port_key(port: Any) -> str | None:
+    info = port.getInfo()
+    vendor_id = getattr(info, "usbVendorId", None)
+    product_id = getattr(info, "usbProductId", None)
+    if vendor_id is None or product_id is None:
+        return None
+    vendor_id = int(vendor_id)
+    product_id = int(product_id)
+    if not (0 <= vendor_id <= 0xFFFF and 0 <= product_id <= 0xFFFF):
+        return None
+    return f"{vendor_id:04x}:{product_id:04x}"
+
+
+async def _find_previously_used_port(
+    serial: Any, *, report_errors: bool = True
+) -> Any | None:
+    store = getattr(window, "calibrationStore", None)
+    load_setting = getattr(store, "loadSetting", None)
+    get_ports = getattr(serial, "getPorts", None)
+    if not callable(load_setting) or not callable(get_ports):
+        return None
+    try:
+        previous_key = await load_setting(LAST_VNA_PORT_SETTING)
+        if not previous_key:
+            return None
+        matching_ports = [
+            port
+            for port in await get_ports()
+            if bool(getattr(port, "connected", True))
+            and _usb_port_key(port) == previous_key
+        ]
+    except Exception as error:
+        if report_errors:
+            message = (
+                f"Could not look up the previously used VNA port: "
+                f"{type(error).__name__}: {error}"
+            )
+            _record_vna_diagnostic_warning(message)
+        return None
+    if len(matching_ports) == 1:
+        return matching_ports[0]
+    if len(matching_ports) > 1:
+        _record_vna_diagnostic_warning(
+            "Several authorized serial ports match the previously used USB "
+            "vendor/product IDs; showing the port picker."
+        )
+    return None
+
+
+async def _preload_previously_used_port() -> None:
+    global previously_used_port, previous_port_lookup_ready
+    serial = getattr(window.navigator, "serial", None)
+    if serial is not None:
+        previously_used_port = await _find_previously_used_port(
+            serial, report_errors=False
+        )
+    previous_port_lookup_ready = True
+
+
+def _schedule_previous_port_lookup() -> None:
+    try:
+        asyncio.get_running_loop().create_task(_preload_previously_used_port())
+    except RuntimeError:
+        pass
+
+
+async def _remember_previously_used_port(port_key: str | None) -> None:
+    if port_key is None:
+        return
+    store = getattr(window, "calibrationStore", None)
+    save_setting = getattr(store, "saveSetting", None)
+    if not callable(save_setting):
+        return
+    try:
+        await save_setting(LAST_VNA_PORT_SETTING, port_key)
+    except Exception as error:
+        message = (
+            f"Could not remember the VNA port: {type(error).__name__}: {error}"
+        )
+        _record_vna_diagnostic_warning(message)
+
+
+_schedule_previous_port_lookup()
+
+
+def _start_vna_diagnostics() -> None:
+    global vna_diagnostic_report
+    navigator = window.navigator
+    vna_diagnostic_report = create_diagnostic_report(
+        getattr(navigator, "userAgent", None),
+        getattr(navigator, "serial", None) is not None,
+    )
+    update_prototype_standard_controls()
+
+
+def _record_vna_diagnostic_error(stage: str, message: str) -> None:
+    global vna_diagnostic_report
+    if vna_diagnostic_report is None:
+        _start_vna_diagnostics()
+    record_error(vna_diagnostic_report, stage, message)
+
+
+def _record_vna_diagnostic_warning(message: str) -> None:
+    global vna_diagnostic_report
+    if vna_diagnostic_report is None:
+        _start_vna_diagnostics()
+    record_warning(vna_diagnostic_report, message)
 
 
 def update_prototype_standard_controls() -> None:
@@ -117,6 +246,9 @@ def update_prototype_standard_controls() -> None:
     document.getElementById("calibration_file_load").disabled = prototype_dialog_busy or demo
     document.getElementById("calibration_clear").disabled = prototype_dialog_busy or connection_in_progress or demo
     document.getElementById("calibration_text").readOnly = demo or calibration_clear_in_progress
+    download_button = document.getElementById("download_vna_info")
+    download_button.hidden = vna_diagnostic_report is None
+    download_button.disabled = vna_diagnostic_report is None
 
 
 @when("change", "#prototype_demo")
@@ -194,7 +326,8 @@ async def change_demo(event) -> None:
 
 @when("change", "#prototype_vna")
 async def change_vna_connection(event) -> None:
-    global prototype_dialog_busy, restart_after_stop, sweep_running, vna_sweep_supported, web_serial
+    global prototype_dialog_busy, restart_after_stop, sweep_running
+    global vna_device, vna_sweep_supported, web_serial
     if prototype_dialog_busy:
         return
     connect = document.getElementById("prototype_vna")
@@ -212,7 +345,10 @@ async def change_vna_connection(event) -> None:
             update_prototype_standard_controls()
             if sweep_task is not None:
                 await sweep_task
-            await web_serial.close()
+            if vna_device is not None:
+                await vna_device.close()
+            else:
+                await web_serial.close()
             web_serial = None
             set_serial_button(None)
             set_serial_output("VNA disconnected.")
@@ -220,7 +356,12 @@ async def change_vna_connection(event) -> None:
         action = "connection" if requested else "disconnection"
         message = f"VNA {action} failed: {type(e).__name__}: {e}"
         print(message)
+        _record_vna_diagnostic_error(action, message)
         set_serial_output(message)
+    else:
+        if not requested and vna_diagnostic_report is not None:
+            vna_diagnostic_report["connection"]["status"] = "disconnected"
+            vna_diagnostic_report["connection"]["currently_connected"] = False
     finally:
         prototype_dialog_busy = False
         connect.disabled = False
@@ -309,110 +450,41 @@ async def confirm_prototype_dialog(event) -> None:
 
 
 def storage_status(text: str) -> None:
-    document.getElementById("calibration_storage_status").innerText = text
+    calibration_storage_ui.storage_status(text)
 
 
 def validate_setting(name: str, value: str) -> None:
-    if not isinstance(value, str):
-        raise ValueError("Expected a numeric string")
-    if name == "diagram_width":
-        if int(value) <= 0:
-            raise ValueError("Width must be a positive whole number")
-    elif name == "target_resonance":
-        frequency = float(value)
-        if not math.isfinite(frequency) or frequency <= 0 or not math.isfinite(frequency * 1e6):
-            raise ValueError("Target resonance must be a positive finite number")
-    else:
-        raise ValueError(f"Unknown setting: {name}")
+    settings_ui.validate(name, value)
 
 
 def apply_setting(name: str, value: str) -> None:
-    global target_resonance_mhz
-    validate_setting(name, value)
-    field = document.getElementById(name)
-    if field.value != value:
-        field.value = value
-    if name == "diagram_width":
-        document.getElementById("smith_chart").style.width = f"{int(value)}px"
-    elif name == "target_resonance":
-        target_resonance_mhz = float(value)
+    settings_ui.apply(name, value)
 
 
 def report_setting_errors() -> None:
-    document.getElementById("settings_storage_status").innerText = " ".join(
-        setting_errors.values()
-    )
+    settings_ui.report_errors()
 
 
 def queue_setting_storage(name: str, value: str) -> None:
-    revision = setting_revisions.get(name, 0) + 1
-    setting_revisions[name] = revision
-    previous = setting_tasks.get(name)
-    setting_tasks[name] = asyncio.create_task(
-        write_setting_storage(name, value, revision, previous)
-    )
+    settings_ui.queue_storage(name, value)
 
 
 async def write_setting_storage(
     name: str, value: str, revision: int, previous: asyncio.Task[None] | None
 ) -> None:
-    if previous is not None:
-        await previous
-    if setting_revisions.get(name) != revision:
-        return
-    try:
-        await window.calibrationStore.saveSetting(name, value)
-    except Exception as e:
-        message = f"{name} storage failed: {type(e).__name__}: {e}"
-        print(message)
-        setting_errors[name] = message
-    else:
-        setting_errors.pop(name, None)
-    report_setting_errors()
+    await settings_ui.write_storage(name, value, revision, previous)
 
 
 async def restore_settings() -> None:
-    for name in ("diagram_width", "target_resonance"):
-        if setting_edits.get(name, 0):
-            continue
-        try:
-            value = await window.calibrationStore.loadSetting(name)
-            if setting_edits.get(name, 0):
-                continue
-            if value is not None and value != "":
-                apply_setting(name, value)
-        except Exception as e:
-            if setting_edits.get(name, 0):
-                continue
-            message = f"{name} could not be loaded: {type(e).__name__}: {e}"
-            print(message)
-            setting_errors[name] = message
-        else:
-            setting_errors.pop(name, None)
-        report_setting_errors()
+    await settings_ui.restore()
 
 
 def report_storage_status(identity: str, text: str) -> None:
-    errors = [
-        message for (device, _), message in storage_errors.items() if device == identity
-    ]
-    storage_status(" ".join((text, *errors)))
+    calibration_storage_ui.report_storage_status(identity, text)
 
 
 def queue_calibration_storage(part: str, data: str | None) -> None:
-    if device_id is None:
-        storage_status("Calibration not stored: device ID is unavailable.")
-        return
-    key = (device_id, part)
-    revision = storage_revisions.get(key, 0) + 1
-    storage_revisions[key] = revision
-    previous = storage_tasks.get(device_id)
-    report_storage_status(
-        device_id, f"{part.upper()}: {'deleting' if data is None else 'saving'}..."
-    )
-    storage_tasks[device_id] = asyncio.create_task(
-        write_calibration_storage(device_id, part, revision, data, previous)
-    )
+    calibration_storage_ui.queue_storage(part, data)
 
 
 async def write_calibration_storage(
@@ -422,99 +494,17 @@ async def write_calibration_storage(
     data: str | None,
     previous: asyncio.Task[None] | None,
 ) -> None:
-    if previous is not None:
-        await previous
-    if storage_revisions.get((identity, part)) != revision:
-        return
-    try:
-        if data is None:
-            await window.calibrationStore.remove(identity, part)
-        else:
-            await window.calibrationStore.save(identity, part, data)
-    except Exception as e:
-        message = f"{part.upper()} storage failed: {type(e).__name__}: {e}"
-        message += ". The previous value may still be stored."
-        print(message)
-        storage_errors[(identity, part)] = message
-        if (
-            device_id == identity
-            and storage_revisions.get((identity, part)) == revision
-        ):
-            report_storage_status(identity, "")
-        return
-    storage_errors.pop((identity, part), None)
-    if device_id == identity and storage_revisions.get((identity, part)) == revision:
-        report_storage_status(
-            identity,
-            f"{part.upper()} {'deleted' if data is None else 'saved'} in this browser.",
-        )
+    await calibration_storage_ui.write_storage(
+        identity, part, revision, data, previous
+    )
 
 
 def set_standard_saved(name: str) -> None:
-    document.getElementById(f"prototype_{name}").checked = True
-    document.getElementById(f"{name}_show_label").hidden = False
-    update_prototype_standard_controls()
+    calibration_storage_ui.set_standard_saved(name)
 
 
 async def restore_calibration(identity: str | None) -> None:
-    global calibration_text_dirty, pending_calibration_file
-    if identity is None:
-        storage_status("Calibration not loaded: device ID is unavailable.")
-        return
-    if pending_calibration_file is not None and device_id == identity:
-        calibration_measurements.clear()
-        calibration_measurements.update(pending_calibration_file)
-        pending_calibration_file = None
-        for name in STANDARDS:
-            queue_calibration_storage(name, encode_measurement(calibration_measurements[name]))
-        queue_calibration_storage(
-            "text", encode_text(document.getElementById("calibration_text").value)
-        )
-        calibration_text_dirty = False
-        update_sol_calibration()
-        update_prototype_standard_controls()
-        return
-    storage_status("Loading saved calibration...")
-    text_revision = calibration_text_revision
-    previous = storage_tasks.get(identity)
-    if previous is not None:
-        await previous
-    loaded = False
-    errors = []
-    for part in (*STANDARDS, "text"):
-        try:
-            if part == "text" and calibration_text_dirty:
-                continue
-            data = await window.calibrationStore.load(identity, part)
-            if data is None or data == "":
-                continue
-            if part == "text":
-                if calibration_text_dirty or calibration_text_revision != text_revision:
-                    continue
-                document.getElementById("calibration_text").value = decode_text(data)
-            else:
-                calibration_measurements[part] = decode_measurement(data)
-                set_standard_saved(part)
-            loaded = True
-        except Exception as e:
-            errors.append(f"{part.upper()}: {type(e).__name__}: {e}")
-    update_sol_calibration()
-    if errors:
-        message = "Calibration could not be fully loaded: " + "; ".join(errors)
-        print(message)
-        report_storage_status(identity, message)
-    else:
-        report_storage_status(
-            identity,
-            "Calibration loaded from this browser."
-            if loaded
-            else "No saved calibration for this VNA.",
-        )
-    if calibration_text_dirty and device_id == identity:
-        queue_calibration_storage(
-            "text", encode_text(document.getElementById("calibration_text").value)
-        )
-        calibration_text_dirty = False
+    await calibration_storage_ui.restore(identity)
 
 
 def show_calibration() -> None:
@@ -770,9 +760,11 @@ def describe_port(port) -> str:
 
 
 def set_serial_button(port) -> None:
-    global device_id, latest_frequency_range_hz, latest_measurement, vna_sweep_supported
+    global device_id, latest_frequency_range_hz, latest_measurement
+    global vna_device, vna_sweep_supported
     device_info = document.getElementById("serial_device_info")
     if port is None:
+        vna_device = None
         vna_sweep_supported = False
         device_id = None
         latest_measurement = None
@@ -810,79 +802,197 @@ async def open_port() -> bool:
 
 
 async def _open_port() -> bool:
-    global device_id, restart_after_stop, sweep_running, web_serial, vna_sweep_supported
+    global device_id, restart_after_stop, sweep_running, vna_device, web_serial
+    global previously_used_port, previous_port_lookup_ready, vna_sweep_supported
+    _start_vna_diagnostics()
     serial = getattr(window.navigator, "serial", None)
     if serial is None:
-        set_serial_output(
-            "Web Serial is not supported by this browser. Use Chrome or Edge."
-        )
+        message = "Web Serial is not supported by this browser. Use Chrome or Edge."
+        _record_vna_diagnostic_error("browser", message)
+        set_serial_output(message)
         return False
     try:
-        port = await serial.requestPort()
+        port = previously_used_port if previous_port_lookup_ready else None
+        if port is not None and not bool(getattr(port, "connected", True)):
+            port = None
+            previously_used_port = None
+        reused_previous_port = port is not None
+        if port is None:
+            port = await serial.requestPort()
     except Exception as e:
-        set_serial_output(f"No serial port selected: {e}")
+        message = f"No serial port selected: {type(e).__name__}: {e}"
+        _record_vna_diagnostic_error("port_selection", message)
+        set_serial_output(message)
         return False
-    set_serial_output(describe_port(port))
+    description = describe_port(port)
+    info = port.getInfo()
+    usb_vendor_id = getattr(info, "usbVendorId", None)
+    usb_product_id = getattr(info, "usbProductId", None)
+    vna_diagnostic_report["connection"].update(
+        {
+            "description": description,
+            "usb_vendor_id": usb_vendor_id,
+            "usb_product_id": usb_product_id,
+            "status": "port_selected",
+            "port_selection_method": (
+                "previously_authorized" if reused_previous_port else "user_selected"
+            ),
+        }
+    )
+    set_serial_output(description)
 
     if sweep_task is not None and sweep_task is not asyncio.current_task():
         restart_after_stop = False
         sweep_running = False
         await sweep_task
     if web_serial is not None:
-        await web_serial.close()
+        if vna_device is not None:
+            await vna_device.close()
+        else:
+            await web_serial.close()
         web_serial = None
         set_serial_button(None)
-    web_serial = WebSerial(port)
-    try:
-        await web_serial.open()
-    except Exception as e:
-        web_serial = None
-        set_serial_output(f"{describe_port(port)}. Could not open: {e}")
-        return False
-    set_serial_output(
-        f"{describe_port(port)}. Opened, traffic is logged to the console."
-    )
-    await restore_settings()
-    set_serial_button(port)
-    info = port.getInfo()
-    usb_id = (getattr(info, "usbVendorId", None), getattr(info, "usbProductId", None))
-    if usb_id not in ((0x0483, 0x5740), (0x04B4, 0x0008)):
-        document.getElementById("serial_device_info").innerText = (
-            f"{describe_port(port)}. Firmware and serial number not read: "
-            "device not recognized as NanoVNA."
-        )
-        if usb_id in KNOWN_USB_DEVICES:
-            show_calibration()
-        return True
+    last_failure_message = ""
 
-    try:
-        identity = await read_vna_identity(web_serial)
-    except (TimeoutError, ValueError) as e:
+    def create_transport(selected_port):
+        global web_serial
+        web_serial = WebSerial(selected_port)
+        return web_serial
+
+    def on_port_open() -> None:
+        vna_diagnostic_report["connection"]["status"] = "port_open"
+        vna_diagnostic_report["connection"]["currently_connected"] = True
+        set_serial_output(
+            f"{description}. Opened, traffic is logged to the console."
+        )
+
+    async def prepare_identification() -> None:
+        await restore_settings()
+        set_serial_button(port)
+
+    def on_attempt_failed(
+        attempt: int, stage: str, failure: Exception, retry: bool
+    ) -> None:
+        global vna_device
+        nonlocal last_failure_message
         message = (
-            f"VNA identification failed: {type(e).__name__}: {e}. "
-            "Reconnect before using the device."
+            f"{description}. Could not open: "
+            f"{type(failure).__name__}: {failure}"
+            if stage == "port_open"
+            else (
+                f"VNA identification failed: {type(failure).__name__}: "
+                f"{failure}."
+            )
         )
-        document.getElementById("serial_device_info").innerText = message
-        set_serial_output(message)
-        await web_serial.close()
+        if isinstance(failure, UnsupportedVnaProtocolError):
+            message += " The selected device is not supported by the current VNA protocol."
+        elif not retry:
+            message += (
+                f" Connection failed after {MAX_CONNECT_ATTEMPTS} attempts."
+            )
+        last_failure_message = message
+        _record_vna_diagnostic_error(stage, f"Attempt {attempt}: {message}")
+        vna_diagnostic_report["connection"]["status"] = (
+            "open_failed" if stage == "port_open" else "identification_failed"
+        )
+        vna_diagnostic_report["connection"]["currently_connected"] = False
+        vna_device = None
+        if retry:
+            vna_diagnostic_report["connection"]["status"] = "retrying"
+            set_serial_output(
+                f"{message} Retrying connection "
+                f"({attempt + 1}/{MAX_CONNECT_ATTEMPTS})."
+            )
+
+    def on_transport_closed() -> None:
+        global web_serial
         web_serial = None
+
+    def on_close_failed(close_error: Exception) -> None:
+        close_message = (
+            f"Serial port cleanup failed: {type(close_error).__name__}: "
+            f"{close_error}"
+        )
+        _record_vna_diagnostic_error("port_close", close_message)
+
+    connection = await open_and_identify_vna(
+        port,
+        create_transport=create_transport,
+        prepare_identification=prepare_identification,
+        identify=connect_vna,
+        on_port_open=on_port_open,
+        on_attempt_failed=on_attempt_failed,
+        on_transport_closed=on_transport_closed,
+        on_close_failed=on_close_failed,
+    )
+    if connection.device is None:
+        if reused_previous_port:
+            previously_used_port = None
+            previous_port_lookup_ready = True
+            last_failure_message += (
+                " The saved port did not respond. Click Connect again to "
+                "choose a port."
+            )
+        document.getElementById("serial_device_info").innerText = (
+            last_failure_message
+        )
+        set_serial_output(last_failure_message)
         set_serial_button(None)
-        document.getElementById("serial_device_info").innerText = message
         return False
 
-    serial_number = identity.serial_number or "unavailable"
+    vna_device = connection.device
+    if connection.attempts_made > 1:
+        _record_vna_diagnostic_warning(
+            f"VNA connection succeeded on attempt {connection.attempts_made} "
+            f"of {MAX_CONNECT_ATTEMPTS}."
+        )
+    identity = vna_device.info
+    support = get_vna_support_status(
+        identity.protocol_family,
+        identity.model_key,
+    )
+    vna_diagnostic_report["device_identity"] = asdict(identity)
+    vna_diagnostic_report["support_status"] = support.as_dict()
+    vna_diagnostic_report["connection"]["status"] = "identified"
     document.getElementById(
         "serial_device_info"
     ).innerText = (
-        f"{describe_port(port)}. FW: {identity.firmware}. SN: {serial_number}."
+        f"{description}. Model: {support.model_name}. "
+        f"FW: {identity.firmware_version or 'unavailable'}. "
+        f"SN: {identity.serial_number or 'unavailable'}."
     )
-    if identity.firmware.startswith("Bootloader "):
+    if not support.protocol_implemented:
+        message = f"Unsupported VNA protocol: {support.protocol_family}."
+        vna_diagnostic_report["connection"]["status"] = "unsupported_protocol"
+        _record_vna_diagnostic_error("protocol", message)
+        set_serial_output(message)
+        vna_diagnostic_report["connection"]["currently_connected"] = False
+        await vna_device.close()
+        web_serial = None
+        set_serial_button(None)
+        return False
+
+    await _remember_previously_used_port(_usb_port_key(port))
+    previously_used_port = port
+    previous_port_lookup_ready = True
+
+    if (identity.firmware_version or "").startswith("Bootloader "):
+        vna_diagnostic_report["connection"]["status"] = "bootloader"
         set_serial_output("Sweep unavailable: VNA is in bootloader mode.")
         return True
     device_id = identity.serial_number
     await restore_calibration(device_id)
     vna_sweep_supported = True
     show_calibration()
+    if not support.hardware_tested:
+        warning = (
+            f"Untested VNA model: {support.model_name}. "
+            "Use is possible, but nothing is guaranteed."
+        )
+        _record_vna_diagnostic_warning(warning)
+        set_serial_output(warning)
+    else:
+        set_serial_output(f"Connected to {support.model_name}.")
     update_prototype_standard_controls()
     return True
 
@@ -967,6 +1077,25 @@ def save_calibration_file(event) -> None:
         status.innerText = message
     else:
         status.innerText = "Calibration file download started."
+
+
+@when("click", "#download_vna_info")
+def download_vna_info(event) -> None:
+    status = document.getElementById("vna_info_status")
+    if vna_diagnostic_report is None:
+        status.innerText = "Connect or attempt to connect a VNA before downloading its info."
+        return
+    try:
+        data, filename = serialize_diagnostic_report(
+            vna_diagnostic_report, web_serial is not None, VNA_DEVICE_PROFILES
+        )
+        window.calibrationFiles.save(data, filename)
+    except Exception as e:
+        message = f"VNA info download failed: {type(e).__name__}: {e}"
+        _record_vna_diagnostic_error("report_download", message)
+        status.innerText = message
+        return
+    status.innerText = "VNA info JSON download started."
 
 
 @when("click", "#calibration_file_load")
@@ -1131,7 +1260,7 @@ def run_demo_sweep_cycle(source: FileDataSource) -> None:
     update_smith_chart()
 
 
-async def run_sweep_cycle(serial: WebSerial, init_result: str) -> None:
+async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
     global latest_frequency_range_hz, latest_measurement, latest_resonance, resonance_search
     request = calibration_capture.begin_sweep()
     calibration = sol_calibration
@@ -1163,7 +1292,12 @@ async def run_sweep_cycle(serial: WebSerial, init_result: str) -> None:
         ):
             return
         try:
-            part = await run_calibration_segment(serial, segment)
+            part = await vna.sweep(
+                start_hz=segment.start_hz,
+                stop_hz=segment.start_hz
+                + segment.step_hz * (segment.points - 1),
+                points=segment.points,
+            )
         except IncompleteSweepError:
             raise
         except Exception as e:
@@ -1174,7 +1308,7 @@ async def run_sweep_cycle(serial: WebSerial, init_result: str) -> None:
             or calibration_capture.begin_sweep() is not request
         ):
             return
-        frequencies.extend(part.frequencies_hz)
+        frequencies.extend(part.frequency_hz)
         values.extend(part.s11_raw)
         if search is None and index < len(segments) - 1:
             latest_measurement = CalibrationMeasurement(tuple(frequencies), tuple(values))
@@ -1245,9 +1379,9 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
             if not vna_sweep_supported:
                 set_serial_output("Sweep unavailable: NanoVNA V2 protocol not confirmed.")
                 return
-            assert web_serial is not None
-            answers = await run_init_sequence(web_serial)
-            result = " | ".join(answer.hex(" ").upper() for answer in answers)
+            if vna_device is None:
+                raise RuntimeError("VNA protocol driver is unavailable; reconnect.")
+            result = await vna_device.initialize()
             print(f"VNA init answers: {result}")
         sweep_button.innerText = "Stop sweep"
         sweep_button.disabled = False
@@ -1259,12 +1393,16 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                 if source is not None:
                     run_demo_sweep_cycle(source)
                 else:
-                    assert web_serial is not None
-                    await run_sweep_cycle(web_serial, result)
+                    if vna_device is None:
+                        raise RuntimeError(
+                            "VNA protocol driver is unavailable; reconnect."
+                        )
+                    await run_sweep_cycle(vna_device, result)
             except SweepCommunicationError:
                 raise
             except Exception as e:
                 message = f"Last sweep error: {type(e).__name__}: {e}"
+                _record_vna_diagnostic_error("sweep", message)
                 document.getElementById("sweep_error").innerText = message
                 print(message)
                 resonance_search = None
@@ -1276,6 +1414,7 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                     await asyncio.sleep(0.3 if source is not None else 0)
     except Exception as e:
         capture_error = f"VNA sweep failed: {type(e).__name__}: {e}"
+        _record_vna_diagnostic_error("sweep", capture_error)
         set_serial_output(capture_error)
         if resonance_search is not None:
             document.getElementById(
@@ -1315,6 +1454,51 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
             ):
                 schedule_automatic_sweep()
 
+
+def _get_calibration_device_id() -> str | None:
+    return device_id
+
+
+def _get_calibration_text_dirty() -> bool:
+    return calibration_text_dirty
+
+
+def _set_calibration_text_dirty(value: bool) -> None:
+    global calibration_text_dirty
+    calibration_text_dirty = value
+
+
+def _get_calibration_text_revision() -> int:
+    return calibration_text_revision
+
+
+def _get_pending_calibration_file() -> dict[str, CalibrationMeasurement] | None:
+    return pending_calibration_file
+
+
+def _set_pending_calibration_file(
+    value: dict[str, CalibrationMeasurement] | None,
+) -> None:
+    global pending_calibration_file
+    pending_calibration_file = value
+
+
+calibration_storage_ui = VnaCalibrationStorageUi(
+    document,
+    window,
+    calibration_measurements,
+    get_device_id=_get_calibration_device_id,
+    get_text_dirty=_get_calibration_text_dirty,
+    set_text_dirty=_set_calibration_text_dirty,
+    get_text_revision=_get_calibration_text_revision,
+    get_pending_file=_get_pending_calibration_file,
+    set_pending_file=_set_pending_calibration_file,
+    update_standard_controls=update_prototype_standard_controls,
+    update_sol_calibration=update_sol_calibration,
+)
+storage_revisions = calibration_storage_ui.revisions
+storage_tasks = calibration_storage_ui.tasks
+storage_errors = calibration_storage_ui.errors
 
 apply_setting("diagram_width", str(DIAGRAM_WIDTH_PX))
 apply_setting("target_resonance", str(TARGET_RESONANCE_MHZ))
