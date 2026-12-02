@@ -50,7 +50,16 @@ def calibration_file_record() -> dict:
         "open": CalibrationMeasurement((100_000, 100_000_000), (0.9 - 0.1j,) * 2),
         "load": CalibrationMeasurement((100_000, 100_000_000), (0.02 + 0.01j,) * 2),
     }
-    return json.loads(encode_calibration_file(measurements, "antenna feedpoint"))
+    return json.loads(
+        encode_calibration_file(
+            measurements,
+            "antenna feedpoint",
+            vna_identity={
+                "model": "S-A-A-2 / NanoVNA V2",
+                "serial_number": "1234-5678",
+            },
+        )
+    )
 
 
 @pytest.mark.parametrize("text", ["antenna feedpoint", ""])
@@ -58,7 +67,13 @@ def test_complete_calibration_file_round_trip(text) -> None:
     record = calibration_file_record()
     record["text"] = text
     measurements, restored_text = decode_calibration_file(json.dumps(record))
-    exported = json.loads(encode_calibration_file(measurements, restored_text))
+    exported = json.loads(
+        encode_calibration_file(
+            measurements,
+            restored_text,
+            vna_identity=record["vna_identity"],
+        )
+    )
     assert exported == record
     assert set(exported["standards"]) == {"short", "open", "load"}
     assert measurements["short"].s11_raw == (-0.8 + 0.1j,) * 2
@@ -69,12 +84,13 @@ def test_complete_calibration_file_round_trip(text) -> None:
 @pytest.mark.parametrize(
     "modify",
     [
-        lambda r: r.update(version=2),
+        lambda r: r.update(version=1),
         lambda r: r.update(text=None),
         lambda r: r["standards"].pop("load"),
         lambda r: r["standards"]["load"].update(frequencies_hz=[100_001, 100_000_000]),
         lambda r: r["standards"]["open"].update(s11_raw=[[float("nan"), 0]] * 2),
         lambda r: r["standards"].update(open=r["standards"]["short"]),
+        lambda r: r.pop("vna_identity"),
     ],
 )
 def test_invalid_complete_file_is_rejected(modify) -> None:
@@ -87,3 +103,39 @@ def test_invalid_complete_file_is_rejected(modify) -> None:
 def test_file_export_requires_all_standards() -> None:
     with pytest.raises(ValueError, match="requires SHORT, OPEN and LOAD"):
         encode_calibration_file({}, "feedpoint")
+
+
+def test_calibration_file_requires_vna_identity() -> None:
+    record = calibration_file_record()
+    measurements = {
+        name: decode_measurement(json.dumps(record["standards"][name]))
+        for name in ("short", "open", "load")
+    }
+    identity = {
+        "model": "S-A-A-2 / NanoVNA V2",
+        "serial_number": "1234-5678",
+    }
+
+    exported = json.loads(
+        encode_calibration_file(
+            measurements,
+            "antenna feedpoint",
+            vna_identity=identity,
+        )
+    )
+
+    assert exported["vna_identity"] == identity
+    assert decode_calibration_file(json.dumps(exported)) == (
+        measurements,
+        "antenna feedpoint",
+    )
+
+    with pytest.raises(ValueError, match="requires a VNA identity"):
+        encode_calibration_file(measurements, "antenna feedpoint")
+
+    with pytest.raises(ValueError, match="requires a VNA model or serial number"):
+        encode_calibration_file(
+            measurements,
+            "antenna feedpoint",
+            vna_identity={"model": " ", "serial_number": None},
+        )

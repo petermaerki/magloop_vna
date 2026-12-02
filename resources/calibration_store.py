@@ -10,7 +10,7 @@ from resources.sol_calibration import calculate_sol, validate_measurement
 STANDARDS = ("short", "open", "load")
 
 
-def _read_record(data: str) -> dict:
+def _read_record(data: str, *, version: int = 1) -> dict:
     try:
         record = json.loads(data)
     except (TypeError, json.JSONDecodeError) as e:
@@ -18,10 +18,26 @@ def _read_record(data: str) -> dict:
     if (
         not isinstance(record, dict)
         or type(record.get("version")) is not int
-        or record["version"] != 1
+        or record["version"] != version
     ):
         raise ValueError("Unsupported calibration record")
     return record
+
+
+def _validate_vna_identity(identity: object) -> None:
+    if not isinstance(identity, dict):
+        raise ValueError("Calibration file requires a VNA identity")
+    model = identity.get("model")
+    serial_number = identity.get("serial_number")
+    if (
+        (model is not None and not isinstance(model, str))
+        or (serial_number is not None and not isinstance(serial_number, str))
+        or not (
+            (isinstance(model, str) and model.strip())
+            or (isinstance(serial_number, str) and serial_number.strip())
+        )
+    ):
+        raise ValueError("Calibration file requires a VNA model or serial number")
 
 
 def encode_measurement(measurement: CalibrationMeasurement) -> str:
@@ -85,22 +101,27 @@ def decode_text(data: str) -> str:
 
 
 def encode_calibration_file(
-    measurements: Mapping[str, CalibrationMeasurement], text: str
+    measurements: Mapping[str, CalibrationMeasurement],
+    text: str,
+    *,
+    vna_identity: Mapping[str, object] | None = None,
 ) -> str:
     if set(measurements) != set(STANDARDS):
         raise ValueError("A calibration file requires SHORT, OPEN and LOAD")
-    data = json.dumps(
-        {
-            "version": 1,
-            "text": text,
-            "standards": {
-                name: json.loads(encode_measurement(measurements[name]))
-                for name in STANDARDS
-            },
+    if vna_identity is None:
+        raise ValueError("Calibration file requires a VNA identity")
+    identity = dict(vna_identity)
+    _validate_vna_identity(identity)
+    record: dict[str, object] = {
+        "version": 2,
+        "text": text,
+        "standards": {
+            name: json.loads(encode_measurement(measurements[name]))
+            for name in STANDARDS
         },
-        allow_nan=False,
-        indent=2,
-    )
+        "vna_identity": identity,
+    }
+    data = json.dumps(record, allow_nan=False, indent=2)
     decode_calibration_file(data)
     return data
 
@@ -108,7 +129,8 @@ def encode_calibration_file(
 def decode_calibration_file(
     data: str,
 ) -> tuple[dict[str, CalibrationMeasurement], str]:
-    record = _read_record(data)
+    record = _read_record(data, version=2)
+    _validate_vna_identity(record.get("vna_identity"))
     standards = record.get("standards")
     if not isinstance(standards, dict) or set(standards) != set(STANDARDS):
         raise ValueError("A calibration file requires SHORT, OPEN and LOAD")

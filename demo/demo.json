@@ -1,6 +1,11 @@
 {
-  "version": 1,
+  "version": 2,
   "text": "calibration at antenna feedpoint, 7m RG8",
+  "vna_identity": {
+    "model": "Demo VNA",
+    "protocol": "demo",
+    "serial_number": null
+  },
   "standards": {
     "short": {
       "version": 1,

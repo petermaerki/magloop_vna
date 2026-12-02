@@ -1069,7 +1069,31 @@ def save_calibration_file(event) -> None:
     try:
         text = document.getElementById("calibration_text").value
         measurements = demo_measurements if demo_source is not None else calibration_measurements
-        data = encode_calibration_file(measurements, text)
+        vna_identity: dict[str, object] | None = None
+        if demo_source is not None:
+            vna_identity = {
+                "model": "Demo VNA",
+                "protocol": "demo",
+                "serial_number": None,
+            }
+        else:
+            if vna_device is not None:
+                info = vna_device.info
+                vna_identity = {
+                    "model": info.model,
+                    "model_key": info.model_key,
+                    "protocol": info.protocol,
+                    "firmware_version": info.firmware_version,
+                    "hardware_revision": info.hardware_revision,
+                    "serial_number": info.serial_number or device_id,
+                    "variant": info.variant,
+                    "protocol_version": info.protocol_version,
+                }
+            elif device_id is not None:
+                vna_identity = {"serial_number": device_id}
+        data = encode_calibration_file(
+            measurements, text, vna_identity=vna_identity
+        )
         window.calibrationFiles.save(data, text)
     except Exception as e:
         message = f"Calibration file save failed: {type(e).__name__}: {e}"

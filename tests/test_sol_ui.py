@@ -2400,7 +2400,11 @@ def test_calibration_file_load_save_and_device_persistence(
     ui, file_measurements, has_identity
 ) -> None:
     module, element = ui
-    data = module.encode_calibration_file(file_measurements, "file description")
+    data = module.encode_calibration_file(
+        file_measurements,
+        "file description",
+        vna_identity={"model": "Source VNA", "serial_number": "source-device"},
+    )
     records = {}
     download = MagicMock()
     module.window.calibrationFiles = SimpleNamespace(save=download)
@@ -2426,6 +2430,16 @@ def test_calibration_file_load_save_and_device_persistence(
     module.sweep_running = True
     if has_identity:
         module.device_id = "device-A"
+        module.vna_device = SimpleNamespace(
+            info=DeviceInfo(
+                model="S-A-A-2",
+                protocol="binary-v2",
+                firmware_version="1.2",
+                serial_number="device-A",
+                model_key="saa2-v2",
+                hardware_revision="2.0.2",
+            )
+        )
     file_input = element("calibration_file_input")
     file_input.files = SimpleNamespace(length=1, item=lambda index: File())
 
@@ -2460,8 +2474,12 @@ def test_calibration_file_load_save_and_device_persistence(
     exported_measurements, exported_text = module.decode_calibration_file(
         download.call_args.args[0]
     )
+    exported_file = json.loads(download.call_args.args[0])
     assert exported_measurements == file_measurements
     assert exported_text == "file description"
+    assert exported_file["vna_identity"]["serial_number"] == "device-A"
+    if has_identity:
+        assert exported_file["vna_identity"]["model_key"] == "saa2-v2"
     assert download.call_args.args[1] == "file description"
 
 
@@ -2479,7 +2497,11 @@ def test_failed_file_import_preserves_current_calibration(
     module.update_sol_calibration()
     calibration = module.sol_calibration
     element("calibration_text").value = "original description"
-    data = module.encode_calibration_file(file_measurements, "imported description")
+    data = module.encode_calibration_file(
+        file_measurements,
+        "imported description",
+        vna_identity={"model": "Source VNA", "serial_number": "source-device"},
+    )
 
     class File:
         name = "invalid.json"
