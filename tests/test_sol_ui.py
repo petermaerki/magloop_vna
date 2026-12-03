@@ -1020,7 +1020,8 @@ def test_unchecking_connect_finishes_sweep_and_closes_without_port_picker(
     asyncio.run(run())
 
 
-def test_disconnect_failure_is_reported_and_can_be_retried(ui) -> None:
+@pytest.mark.parametrize("with_device", [False, True])
+def test_disconnect_failure_releases_connection_and_reports_error(ui, with_device) -> None:
     module, element = ui
 
     class Serial:
@@ -1029,13 +1030,20 @@ def test_disconnect_failure_is_reported_and_can_be_retried(ui) -> None:
 
     serial = Serial()
     module.web_serial = serial
+    if with_device:
+        install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
+    module.device_id = "lost-device"
     element("prototype_vna").checked = False
     asyncio.run(module.change_vna_connection(None))
-    assert module.web_serial is serial
+    assert module.web_serial is None
+    assert module.vna_device is None
+    assert module.device_id is None
     assert not module.vna_sweep_supported
-    assert element("prototype_vna").checked
+    assert not element("prototype_vna").checked
     assert not element("prototype_vna").disabled
+    assert not element("prototype_demo").disabled
+    assert not module.prototype_dialog_busy
     assert (
         "VNA disconnection failed: OSError: close failed"
         in element("serial_output").innerText

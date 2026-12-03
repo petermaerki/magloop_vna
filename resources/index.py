@@ -345,12 +345,15 @@ async def change_vna_connection(event) -> None:
             update_prototype_standard_controls()
             if sweep_task is not None:
                 await sweep_task
-            if vna_device is not None:
-                await vna_device.close()
-            else:
-                await web_serial.close()
-            web_serial = None
-            set_serial_button(None)
+            try:
+                if vna_device is not None:
+                    await vna_device.close()
+                else:
+                    await web_serial.close()
+            finally:
+                # A lost USB device must not keep the UI connected if close fails.
+                web_serial = None
+                set_serial_button(None)
             set_serial_output("VNA disconnected.")
     except Exception as e:
         action = "connection" if requested else "disconnection"
@@ -358,11 +361,10 @@ async def change_vna_connection(event) -> None:
         print(message)
         _record_vna_diagnostic_error(action, message)
         set_serial_output(message)
-    else:
-        if not requested and vna_diagnostic_report is not None:
+    finally:
+        if not requested and web_serial is None and vna_diagnostic_report is not None:
             vna_diagnostic_report["connection"]["status"] = "disconnected"
             vna_diagnostic_report["connection"]["currently_connected"] = False
-    finally:
         prototype_dialog_busy = False
         connect.disabled = False
         update_prototype_standard_controls()

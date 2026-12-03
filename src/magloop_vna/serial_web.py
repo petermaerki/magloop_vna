@@ -9,6 +9,7 @@ Specification: https://wicg.github.io/serial/
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from typing import Any
 
 try:
@@ -78,11 +79,20 @@ class WebSerial:
             writer.releaseLock()
 
     async def close(self) -> None:
-        if self._reader is not None:
-            await self._reader.cancel()
-            if self._read_task is not None:
-                await self._read_task
-            self._reader.releaseLock()
+        try:
+            if self._reader is not None:
+                try:
+                    await self._reader.cancel()
+                finally:
+                    try:
+                        if self._read_task is not None:
+                            self._read_task.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await self._read_task
+                    finally:
+                        self._reader.releaseLock()
+        finally:
             self._reader = None
-        await self._port.close()
+            self._read_task = None
+            await self._port.close()
         self._log.comment("close")
