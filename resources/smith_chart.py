@@ -1,8 +1,12 @@
 """Render live and saved S11 measurements on a Smith chart."""
 
+import html
+import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from io import BytesIO
+from pathlib import Path
 
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -85,6 +89,73 @@ def _swr_values(values: Sequence[complex]) -> list[float]:
 def _format_mhz(value: float, _position: int) -> str:
     label = f"{value:.7f}".rstrip("0")
     return label + "0" if label.endswith(".") else label
+
+
+def _add_model_tooltips(
+    svg: str, axes, swr_ax, center, radius, theta, fres, bint, grid, corrected, measured_swr
+) -> str:
+    hide_tooltip = (
+        "const svg = this.ownerSVGElement || this; "
+        "for (const node of svg.querySelectorAll('[data-model-tooltip], [data-model-marker]')) "
+        "node.setAttribute('visibility', 'hidden');"
+    )
+    models = {
+        "smith": {"kind": "smith", "xlim": axes.get_xlim(), "ylim": axes.get_ylim()},
+        "swr": {"kind": "swr", "xlim": swr_ax.get_xlim(), "ylim": swr_ax.get_ylim()},
+    }
+    common = {
+        "center": [center.real, center.imag],
+        "radius": radius,
+        "theta": theta,
+        "fres": fres,
+        "bint": bint,
+        "range": [float(grid[0]), float(grid[-1])],
+    }
+    for name, model in models.items():
+        pattern = (
+            rf'<g id="resonance-calibration-{name}">\s*'
+            r'<path d="M ([\d.eE+-]+) ([\d.eE+-]+)\s*'
+            r'L ([\d.eE+-]+) ([\d.eE+-]+)\s*"[^>]*/>\s*</g>'
+        )
+        match = re.search(pattern, svg)
+        if match is None:
+            raise ValueError(f"Could not locate {name} model coordinates in SVG")
+        model.update(common)
+        model["axes"] = [float(value) for value in match.groups()]
+        svg = svg[:match.start()] + svg[match.end():]
+        points = [
+            [float(frequency), float(value.real), float(value.imag), float(swr)]
+            for frequency, value, swr in zip(grid, corrected, measured_swr, strict=True)
+        ]
+        for gid, metadata, pointer_events in (
+            (f"resonance-hover-{name}", model, "stroke"),
+            (
+                f"resonance-hover-{name}-points",
+                {**model, "kind": f"{name}-point", "points": points},
+                "all",
+            ),
+        ):
+            data = html.escape(
+                json.dumps(metadata, allow_nan=False, separators=(",", ":")), quote=True
+            )
+            marker = f'<g id="{gid}">'
+            if marker not in svg:
+                raise ValueError(f"Could not locate {gid} in SVG")
+            svg = svg.replace(
+                marker,
+                f'<g id="{gid}" data-resonance-model="{data}" '
+                f'pointer-events="{pointer_events}" style="cursor: crosshair" '
+                f'onpointerleave="{html.escape(hide_tooltip, quote=True)}">',
+                1,
+            )
+    script = Path(__file__).with_name("smith_tooltip.js").read_text(encoding="utf-8")
+    root = svg.index("<svg ")
+    root_end = svg.index(">", root)
+    attributes = (
+        f' onpointermove="{html.escape(script, quote=True)}"'
+        f' onpointerleave="{html.escape(hide_tooltip, quote=True)}"'
+    )
+    return svg[:root_end] + attributes + svg[root_end:]
 
 
 def smith_chart_svg(
@@ -194,6 +265,12 @@ def smith_chart_svg(
             zorder=2,
         )
         circle.set_gid("resonance-circle")
+        (hover_circle,) = ax.plot(
+            center.real + radius * np.cos(theta),
+            center.imag + radius * np.sin(theta),
+            color="black", alpha=0, linewidth=24, zorder=20,
+        )
+        hover_circle.set_gid("resonance-hover-smith")
         dx, dy = radius * math.cos(theta_res), radius * math.sin(theta_res)
         (arrow,) = ax.plot(
             [center.real - dx, center.real + dx],
@@ -223,9 +300,14 @@ def smith_chart_svg(
             s=50,
             color=constants.COLOR_RED,
             linewidths=0,
-            zorder=4,
+            zorder=21,
         )
         points.set_gid("live-s11")
+        hit_points = ax.scatter(
+            corrected.real, corrected.imag,
+            s=200, color="black", alpha=0, linewidths=0, zorder=22,
+        )
+        hit_points.set_gid("resonance-hover-smith-points")
     elif live is not None:
         (line,) = ax.plot(
             [value.real for value in live],
@@ -310,6 +392,11 @@ def smith_chart_svg(
             f_dense / 1e6, model_swr, color=constants.COLOR_GREEN, linewidth=2, zorder=3
         )
         curve.set_gid("resonance-swr")
+        (hover_swr,) = swr_ax.plot(
+            f_dense / 1e6, model_swr,
+            color="black", alpha=0, linewidth=24, zorder=20,
+        )
+        hover_swr.set_gid("resonance-hover-swr")
         marker = swr_ax.axvline(
             f_res / 1e6, color=constants.COLOR_BLUE, linewidth=2.4, zorder=4
         )
@@ -320,9 +407,14 @@ def smith_chart_svg(
             s=50,
             color=constants.COLOR_RED,
             linewidths=0,
-            zorder=5,
+            zorder=21,
         )
         points.set_gid("live-swr")
+        hit_points = swr_ax.scatter(
+            grid / 1e6, measured_swr,
+            s=200, color="black", alpha=0, linewidths=0, zorder=22,
+        )
+        hit_points.set_gid("resonance-hover-swr-points")
     elif live is not None and frequencies_hz is not None:
         frequency_ranges.append(frequencies_hz)
         (line,) = swr_ax.plot(
@@ -447,6 +539,19 @@ def smith_chart_svg(
             tick = tuning_ax.xaxis.get_major_ticks()[1]
             gap_pixels = max(0, middle.y1 - min(left.y0, right.y0) + 2)
             tick.set_pad(tick.get_pad() + gap_pixels * 72 / fig.dpi)
+    if resonance is not None:
+        for name, axis in (("smith", ax), ("swr", swr_ax)):
+            (calibration,) = axis.plot(
+                [0, 1], [0, 1], transform=axis.transAxes,
+                color="black", alpha=0, clip_on=False,
+            )
+            calibration.set_gid(f"resonance-calibration-{name}")
+            calibration.set_in_layout(False)
     svg_buffer = BytesIO()
     fig.savefig(svg_buffer, format="svg", bbox_inches="tight", pad_inches=0.02)
-    return svg_buffer.getvalue().decode("utf-8")
+    svg = svg_buffer.getvalue().decode("utf-8")
+    if resonance is not None:
+        svg = _add_model_tooltips(
+            svg, ax, swr_ax, center, radius, theta_res, f_res, bint, grid, corrected, measured_swr
+        )
+    return svg

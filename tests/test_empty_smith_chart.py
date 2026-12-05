@@ -1,4 +1,6 @@
+import json
 import math
+import re
 from xml.etree import ElementTree
 
 import numpy as np
@@ -55,6 +57,8 @@ def test_swr_chart_uses_live_frequencies_and_swr_values(monkeypatch) -> None:
     assert list(swr.lines[0].get_ydata()[:2]) == pytest.approx([1, 3])
     assert math.isnan(swr.lines[0].get_ydata()[2])
     assert 'id="live-swr"' in svg
+    assert "data-resonance-model" not in svg
+    assert "onpointermove" not in svg
     assert all(tick.label1.get_fontsize() == 18 for tick in swr.yaxis.get_major_ticks())
 
 
@@ -127,6 +131,18 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     bandwidth_label = next(text for text in swr.texts if text.get_gid() == "resonance-bandwidth")
     points = next(item for item in smith.collections if item.get_gid() == "live-s11")
     swr_points = next(item for item in swr.collections if item.get_gid() == "live-swr")
+    for axis, name, visible_points in (
+        (smith, "smith", points), (swr, "swr", swr_points)
+    ):
+        hover_curve = next(line for line in axis.lines if line.get_gid() == f"resonance-hover-{name}")
+        hit_points = next(
+            item for item in axis.collections if item.get_gid() == f"resonance-hover-{name}-points"
+        )
+        assert hover_curve.get_linewidth() == 24
+        assert hit_points.get_sizes() == pytest.approx(visible_points.get_sizes() * 4)
+        np.testing.assert_allclose(hit_points.get_offsets(), visible_points.get_offsets())
+        assert hit_points.get_alpha() == 0
+        assert hit_points.get_zorder() > hover_curve.get_zorder()
     np.testing.assert_allclose(
         points.get_offsets(), np.column_stack((corrected.real, corrected.imag)), atol=1e-14
     )
@@ -225,6 +241,67 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     assert r"−0.5 $B_{\mathrm{int}}$" in svg
     assert r"+0.5 $B_{\mathrm{int}}$" in svg
     assert 'id="resonance-bandwidth"' in svg
+
+
+def test_model_hover_metadata_matches_circle_and_axes() -> None:
+    center, radius, fres, bint = 0.5 + 0.2j, 0.25, 7_100_000.0, 120_000.0
+    grid = np.linspace(6_900_000, 7_300_000, 13)
+    theta_res = np.angle(-center)
+    gamma = center + radius * np.exp(
+        1j * (theta_res + 2 * np.arctan(2 * (grid - fres) / bint))
+    )
+    tau = 3e-9
+    result = ScanResult(
+        ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
+        SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid, gamma * np.exp(-1j * 4 * np.pi * grid * tau), fres, tau, bint, True,
+    )
+    svg = smith_chart_svg(resonance=result)
+    root = ElementTree.fromstring(svg)
+    assert "onpointermove" in root.attrib and "onpointerleave" in root.attrib
+    assert "[data-model-tooltip], [data-model-marker]" in root.attrib["onpointerleave"]
+    assert "resonance-calibration-" not in svg
+    for kind in ("smith", "swr"):
+        group = root.find(f".//*[@id='resonance-hover-{kind}']")
+        assert group is not None
+        model = json.loads(group.attrib["data-resonance-model"])
+        assert model["kind"] == kind
+        assert model["center"] == pytest.approx([center.real, center.imag])
+        assert model["radius"] == pytest.approx(radius)
+        assert model["fres"] == pytest.approx(fres)
+        assert model["bint"] == pytest.approx(bint)
+        assert model["range"] == [grid[0], grid[-1]]
+        assert group.attrib["pointer-events"] == "stroke"
+        assert group.attrib["onpointerleave"] == root.attrib["onpointerleave"]
+    smith = root.find(".//*[@id='resonance-hover-smith']")
+    assert smith is not None
+    model = json.loads(smith.attrib["data-resonance-model"])
+    path = smith.find("{http://www.w3.org/2000/svg}path")
+    assert path is not None
+    match = re.match(r"M ([\d.eE+-]+) ([\d.eE+-]+)", path.attrib["d"])
+    assert match is not None
+    x, y = map(float, match.groups())
+    x0, y0, x1, y1 = model["axes"]
+    actual_real = model["xlim"][0] + (x - x0) / (x1 - x0) * (
+        model["xlim"][1] - model["xlim"][0]
+    )
+    actual_imag = model["ylim"][0] + (y - y0) / (y1 - y0) * (
+        model["ylim"][1] - model["ylim"][0]
+    )
+    assert complex(actual_real, actual_imag) == pytest.approx(center + radius, abs=1e-7)
+    for name in ("smith", "swr"):
+        points_id = f"resonance-hover-{name}-points"
+        hit_points = root.find(f".//*[@id='{points_id}']")
+        assert hit_points is not None
+        assert svg.index(f'id="resonance-hover-{name}"') < svg.index(f'id="{points_id}"')
+        assert len(hit_points.findall(".//{http://www.w3.org/2000/svg}use")) == len(grid)
+        point_model = json.loads(hit_points.attrib["data-resonance-model"])
+        assert point_model["kind"] == f"{name}-point"
+        assert hit_points.attrib["pointer-events"] == "all"
+        assert hit_points.attrib["onpointerleave"] == root.attrib["onpointerleave"]
+        assert len(point_model["points"]) == len(grid)
+        for sample, frequency, value in zip(point_model["points"], grid, gamma, strict=True):
+            assert sample[:3] == pytest.approx([frequency, value.real, value.imag])
 
 
 def test_invalid_resonance_fit_is_reported() -> None:
