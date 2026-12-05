@@ -14,7 +14,9 @@
       <h2 class="font-semibold text-lg">Impedance magnitude |Z| (Ohm)</h2>
       <p>The orange bar shows the impedance magnitude at the resonance point of the fitted circle, after the estimated cable-delay correction. Its scale is limited to 40–60 Ω; the displayed number shows the full value.</p>
       <p>For a 50 Ω match, the impedance should be close to 50 + j0 Ω. A magnitude |Z| of 50 Ω alone does not guarantee a match; also check how close the resonance circle comes to the center of the Smith chart.</p>
-      <p>Move the pointer over the green model curves to see frequency and complex impedance on the Smith chart, or frequency and SWR on the SWR chart. At a red measurement point, the tooltip compares the measurement and the model at that frequency. Rings and tooltips show the corresponding point in both diagrams when it is visible. Frequencies outside the measured range are marked as extrapolated. Saved SVGs need a viewer that supports JavaScript for this interaction.</p>
+      <p>The blue lines connect the model points at resonance ± B<sub>int</sub>/2. The pale green areas in the Smith and SWR diagrams mark the range between B<sub>3dB</sub> and B<sub>int</sub>; the pale blue areas mark the range between B<sub>int</sub> and resonance. B<sub>3dB</sub> (loaded) includes loading by the 50 Ω source. Areas outside the measured frequency range use the extrapolated model; the green SWR model curve is shown only within that range. The SWR diagram is limited to SWR 6, so higher portions of the areas are not visible.</p>
+      <p>B<sub>int</sub> is estimated from the fitted loaded bandwidth and coupling, assuming an isolated one-port resonance with lossless coupling. For an ideal matched resonance, SWR is approximately 2.62 at both band edges. The green model curve and scan window use the loaded bandwidth.</p>
+      <p>Move the pointer over the model curves to see frequency and complex impedance on the Smith chart, or frequency and SWR on the SWR chart. At a black measurement point, the tooltip compares the measurement and the model at that frequency. Rings and tooltips show the corresponding point in both diagrams when it is visible. Frequencies outside the measured range are marked as extrapolated. Saved SVGs need a viewer that supports JavaScript for this interaction.</p>
       <p>Some magnetic loop antennas have adjustable coupling. The diagrams below show ways to increase coupling.</p>
       <figure>
         <img src="./static/coupling_gamma.svg" alt="Gamma match with two possible adjustments">
@@ -36,7 +38,7 @@
     </section>
     <section id="frequency">
       <h2 class="font-semibold text-lg">Frequency (MHz)</h2>
-      <p>The blue bar shows Δf = resonance frequency − target frequency. Its scale extends from −0.5 B<sub>int</sub> to +0.5 B<sub>int</sub> around the target frequency. The fitted bandwidth B<sub>int</sub> is shown in the SWR diagram. If the resonance frequency is too high and the bar points to the right, increase the tuning capacitance. If the frequency is too low and the bar points to the left, decrease the capacitance.</p>
+      <p>The blue bar shows Δf = resonance frequency − target frequency. Its scale extends from −B<sub>int</sub> to +B<sub>int</sub> around the target frequency. The fitted bandwidth B<sub>int</sub> is shown in the SWR diagram. If the resonance frequency is too high and the bar points to the right, increase the tuning capacitance. If the frequency is too low and the bar points to the left, decrease the capacitance.</p>
     </section>
   </main>
 </body>

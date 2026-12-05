@@ -152,6 +152,14 @@ def test_no_resonance_stops_and_saves_plot(tmp_path: Path) -> None:
     svg = charts[0].read_text(encoding="utf-8")
     assert 'id="live-s11"' in svg and 'id="live-swr"' in svg
     assert 'id="resonance-circle"' not in svg
+    assert 'id="resonance-bandwidth-arc"' not in svg
+    assert 'id="resonance-bandwidth-swr"' not in svg
+    assert 'id="resonance-loaded-bandwidth-smith"' not in svg
+    assert 'id="resonance-loaded-bandwidth-swr"' not in svg
+    assert 'id="resonance-loaded-fill"' not in svg
+    assert 'id="resonance-intrinsic-fill"' not in svg
+    assert 'id="resonance-loaded-swr-fill"' not in svg
+    assert 'id="resonance-intrinsic-swr-fill"' not in svg
 
     completed = subprocess.run(
         [sys.executable, "-m", "resources.test_recordings", "--no-plots", str(path)],

@@ -11,7 +11,7 @@ F_MAX_HZ: float = 60e6
 ZOOM_PTS_MIN: int = 8
 ZOOM_PTS_MAX: int = 101
 _ZOOM_REFINEMENT_FACTOR: int = 4
-_ZOOM_POINTS_PER_BINT: int = 5
+_ZOOM_POINTS_PER_BLOADED: int = 5
 GOOD_PTS_MIN: int = 4
 GOOD_PTS_MAX: int = 101
 GOOD_PTS: int = 11  # 30 Gerade zahl ist gut dann hat es ein Punkt bei der Resonanz.
@@ -22,7 +22,7 @@ _CIRCLE_MIN_PTS: int = 4
 
 _ARC_DEG: float = 270.0
 _ARC_TAN: float = math.tan(math.radians(_ARC_DEG / 2) / 2)  # tan(67.5°) ≈ 2.414
-_BINT_SAFETY: float = 2.0
+_BLOADED_SAFETY: float = 2.0
 
 COLOR_BLUE = "#4477cc"
 COLOR_RED = "#e63946"

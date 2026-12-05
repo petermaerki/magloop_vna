@@ -41,7 +41,7 @@ function swr(real, imag) {
 }
 
 function modelGamma(frequency) {
-    const theta = model.theta + 2 * Math.atan(2 * (frequency - model.fres) / model.bint);
+    const theta = model.theta + 2 * Math.atan(2 * (frequency - model.fres) / model.bloaded);
     return [
         model.center[0] + model.radius * Math.cos(theta),
         model.center[1] + model.radius * Math.sin(theta),
@@ -146,7 +146,7 @@ if (isPoint) {
         * (model.ylim[1] - model.ylim[0]);
     const theta = Math.atan2(y - model.center[1], x - model.center[0]);
     const delta = Math.atan2(Math.sin(theta - model.theta), Math.cos(theta - model.theta));
-    frequency = model.fres + model.bint / 2 * Math.tan(delta / 2);
+    frequency = model.fres + model.bloaded / 2 * Math.tan(delta / 2);
     real = model.center[0] + model.radius * Math.cos(theta);
     imag = model.center[1] + model.radius * Math.sin(theta);
 } else {

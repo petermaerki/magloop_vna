@@ -15,7 +15,7 @@ Transitions
 -----------
 initial_scan  → zoom_scan        resonance detected in wide scan
 zoom_scan     → zoom_scan        zoom_in: resonance found, refine resolution
-zoom_scan     → good_scan        resonance_good: resolved Bint + circle visible
+zoom_scan     → good_scan        resonance_good: resolved loaded bandwidth + circle visible
 zoom_scan     → initial_scan     resonance_lost: no resonance detected
 good_scan     → good_scan        tracking_resonance: apply 5% of drift up to one
                                grid step; re-centre fully for larger drift
@@ -28,7 +28,7 @@ frequencies without extrapolation. Large drift or resonance loss resets this
 averaging history.
 Changing avg keeps the newest raw sweeps that fit in the updated window.
 Zoom targets a quarter of the measured raster spacing (8-101 points), stopping
-at Bint/5 when the current window is bandwidth-based.
+at the loaded bandwidth / 5 when the current window is bandwidth-based.
 Its window preserves the previous raster uncertainty and enough samples for
 detection. Good requires five samples per estimated bandwidth. Bandwidth
 estimates are not limited to a fixed fraction of the resonance frequency.
@@ -84,7 +84,7 @@ F_MAX_HZ: float = 60e6
 ZOOM_PTS_MIN: int = 8
 ZOOM_PTS_MAX: int = 101
 _ZOOM_REFINEMENT_FACTOR: int = 4
-_ZOOM_POINTS_PER_BINT: int = 5
+_ZOOM_POINTS_PER_BLOADED: int = 5
 GOOD_PTS_MIN: int = 4
 GOOD_PTS_MAX: int = 101
 GOOD_PTS: int = 12 # 30 Gerade zahl ist gut dann hat es ein Punkt bei der Resonanz.
@@ -95,7 +95,7 @@ _CIRCLE_MIN_PTS: int = 4
 
 _ARC_DEG: float = 270.0
 _ARC_TAN: float = math.tan(math.radians(_ARC_DEG / 2) / 2)   # tan(67.5°) ≈ 2.414
-_BINT_SAFETY: float = 2.0
+_BLOADED_SAFETY: float = 2.0
 
 COLOR_BLUE = "#4477cc"
 COLOR_RED = "#e63946"
@@ -248,7 +248,7 @@ def _fit_circle(gamma: np.ndarray) -> tuple[complex, float]:
     return complex(cx, cy), radius
 
 
-def _compute_fres_bint(freqs_hz: np.ndarray, gamma: np.ndarray) -> tuple[float, float]:
+def _compute_fres_bloaded(freqs_hz: np.ndarray, gamma: np.ndarray) -> tuple[float, float]:
     center, _ = _fit_circle(gamma)
     theta_res_geom = float(np.angle(-center))
     raw_theta = np.angle(gamma - center)
@@ -262,6 +262,21 @@ def _compute_fres_bint(freqs_hz: np.ndarray, gamma: np.ndarray) -> tuple[float, 
     if rank < 2:
         raise ValueError("Cannot fit resonance frequency from circle")
     return float(coeffs[0]), 2.0 * abs(float(coeffs[1]))
+
+
+def _intrinsic_bandwidth(center: complex, radius: float, bloaded: float) -> float:
+    """Estimate internal bandwidth for a one-port resonance with lossless coupling."""
+    distance = abs(center)
+    if not (
+        math.isfinite(distance)
+        and distance > 0
+        and math.isfinite(radius)
+        and radius > 0
+        and math.isfinite(bloaded)
+        and bloaded > 0
+    ):
+        raise ValueError("Invalid circle or loaded bandwidth for intrinsic bandwidth")
+    return bloaded * distance / (distance + radius)
 
 
 def _resolved_circle(
@@ -296,7 +311,7 @@ def _resolved_circle(
     ):
         return None
     try:
-        f_res, bint = _compute_fres_bint(grid, gamma)
+        f_res, bloaded = _compute_fres_bloaded(grid, gamma)
         if len(grid) == _CIRCLE_MIN_PTS:
             # Four noisy points can fit a circle by chance; also check the
             # expected frequency progression around the resonance circle.
@@ -312,9 +327,9 @@ def _resolved_circle(
     except (ValueError, FloatingPointError, np.linalg.LinAlgError, ZeroDivisionError):
         logger.warning("Could not estimate resonance circle parameters", exc_info=True)
         return None
-    if not (grid[0] <= f_res <= grid[-1] and math.isfinite(bint) and bint > 0):
+    if not (grid[0] <= f_res <= grid[-1] and math.isfinite(bloaded) and bloaded > 0):
         return None
-    return f_res, bint
+    return f_res, bloaded
 
 
 def _detect_tracked(
@@ -329,7 +344,7 @@ def _detect_tracked(
     return _detect(grid, gamma_grid), False
 
 
-def _estimate_bint(
+def _estimate_bloaded(
     grid: np.ndarray,
     gamma_grid: np.ndarray,
     tau_s: float,
@@ -340,11 +355,23 @@ def _estimate_bint(
         return None
     try:
         gamma_corr = gamma_grid * np.exp(1j * 4.0 * np.pi * grid * tau_s)
-        _, bint = _compute_fres_bint(grid, gamma_corr)
-        if not (math.isfinite(bint) and bint > 0):
+        _, bloaded = _compute_fres_bloaded(grid, gamma_corr)
+        if not (math.isfinite(bloaded) and bloaded > 0):
             return None
-        return float(bint)
+        return float(bloaded)
     except (ValueError, FloatingPointError, np.linalg.LinAlgError, ZeroDivisionError):
+        return None
+
+
+def _estimate_intrinsic_bandwidth(
+    grid: np.ndarray, gamma: np.ndarray, tau_s: float, bloaded: float
+) -> float | None:
+    try:
+        corrected = gamma * np.exp(1j * 4.0 * np.pi * grid * tau_s)
+        center, radius = _fit_circle(corrected)
+        return _intrinsic_bandwidth(center, radius, bloaded)
+    except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+        logger.warning("Could not estimate intrinsic bandwidth", exc_info=True)
         return None
 
 
@@ -418,7 +445,7 @@ class ResonanceScanner:
             self._f_res = f_res
             self._zoom_grid_spacing = _grid_spacing_at(grid, f_res)
             self._state = ScanState.ZOOM_SCAN
-            self._narrow_around(f_res, bint_est=None)
+            self._narrow_around(f_res, bloaded_est=None)
         # else: stay in INITIAL_SCAN until a resonance appears
 
         return ScanResult(
@@ -442,18 +469,18 @@ class ResonanceScanner:
             self._f_res = f_res
             self._zoom_grid_spacing = _grid_spacing_at(grid, f_res)
 
-        bint_est = (
-            _estimate_bint(grid, gamma, self._tau_best)
+        bloaded_est = (
+            _estimate_bloaded(grid, gamma, self._tau_best)
             if self._f_res is not None and self._tau_best is not None
             else None
         )
 
         resonance_good = (
-            self._scan_is_bint_based
+            self._scan_is_bloaded_based
             and circle_ok
-            and bint_est is not None
+            and bloaded_est is not None
             and self._zoom_grid_spacing is not None
-            and self._zoom_grid_spacing <= bint_est / _ZOOM_POINTS_PER_BINT
+            and self._zoom_grid_spacing <= bloaded_est / _ZOOM_POINTS_PER_BLOADED
         )
 
         if f_res is None:
@@ -461,16 +488,22 @@ class ResonanceScanner:
             self._state = ScanState.INITIAL_SCAN
             self._reset()
         elif resonance_good:
-            # transition to good_scan; keep the Bint-based window for tracking
+            # transition to good_scan; keep the loaded-bandwidth window for tracking
             self._state = ScanState.GOOD_SCAN
-            if bint_est is not None:
-                self._bint_last = bint_est
-            self._narrow_around(self._f_res, self._bint_last)
+            if bloaded_est is not None:
+                self._bloaded_last = bloaded_est
+            self._narrow_around(self._f_res, self._bloaded_last)
         else:
-            # zoom_in: narrow the window (using Bint if available)
-            if bint_est is not None:
-                self._bint_last = bint_est
-            self._narrow_around(self._f_res, bint_est)
+            # zoom_in: narrow the window (using loaded bandwidth if available)
+            if bloaded_est is not None:
+                self._bloaded_last = bloaded_est
+            self._narrow_around(self._f_res, bloaded_est)
+
+        bint_est = (
+            _estimate_intrinsic_bandwidth(grid, gamma, self._tau_best, bloaded_est)
+            if f_res is not None and self._tau_best is not None and bloaded_est is not None
+            else None
+        )
 
         return ScanResult(
             state_before=state_before,
@@ -495,13 +528,13 @@ class ResonanceScanner:
         if f_res is not None:
             self._f_res = f_res
 
-        bint_est = (
-            _estimate_bint(grid, gamma, self._tau_best)
+        bloaded_est = (
+            _estimate_bloaded(grid, gamma, self._tau_best)
             if self._f_res is not None and self._tau_best is not None
             else None
         )
-        if bint_est is not None:
-            self._bint_last = bint_est
+        if bloaded_est is not None:
+            self._bloaded_last = bloaded_est
 
         if not circle_ok or f_res is None:
             # resonance_lost
@@ -518,7 +551,7 @@ class ResonanceScanner:
                 f_res if abs(drift) > grid_spacing
                 else scan_center + 0.05 * drift
             )
-            self._narrow_around(next_center, self._bint_last)
+            self._narrow_around(next_center, self._bloaded_last)
             gamma, averaged_sweeps = self._average_good_sweeps(grid, gamma)
             f_res, circle_ok = _detect_tracked(
                 grid, gamma, self._tau_best, prefer_fit=True
@@ -526,12 +559,17 @@ class ResonanceScanner:
             if not circle_ok or f_res is None:
                 self._state = ScanState.INITIAL_SCAN
                 self._reset()
-            bint_est = (
-                _estimate_bint(grid, gamma, self._tau_best)
+            bloaded_est = (
+                _estimate_bloaded(grid, gamma, self._tau_best)
                 if f_res is not None and self._tau_best is not None
                 else None
             )
 
+        bint_est = (
+            _estimate_intrinsic_bandwidth(grid, gamma, self._tau_best, bloaded_est)
+            if f_res is not None and self._tau_best is not None and bloaded_est is not None
+            else None
+        )
         return ScanResult(
             state_before=state_before,
             state_after=self._state,
@@ -553,8 +591,8 @@ class ResonanceScanner:
         self._step_ratio: float = STEP_RATIO_INITIAL
         self._f_res: float | None = None
         self._tau_best: float | None = None
-        self._bint_last: float | None = None
-        self._scan_is_bint_based: bool = False
+        self._bloaded_last: float | None = None
+        self._scan_is_bloaded_based: bool = False
         self._zoom_grid_spacing: float | None = None
         self._recent_sweeps: deque[tuple[np.ndarray, np.ndarray]] = deque(
             maxlen=self._avg
@@ -584,20 +622,20 @@ class ResonanceScanner:
         gamma = self._source.measure(grid)
         return cfg, grid, gamma
 
-    def _narrow_around(self, f_res: float, bint_est: float | None) -> None:
+    def _narrow_around(self, f_res: float, bloaded_est: float | None) -> None:
         f_raw_lo = self._source.f_min_hz
         f_raw_hi = self._source.f_max_hz
 
-        if bint_est is not None:
-            safety = 1.0 if self._state == ScanState.GOOD_SCAN else _BINT_SAFETY
-            delta_f = bint_est / 2.0 * _ARC_TAN * safety
+        if bloaded_est is not None:
+            safety = 1.0 if self._state == ScanState.GOOD_SCAN else _BLOADED_SAFETY
+            delta_f = bloaded_est / 2.0 * _ARC_TAN * safety
             f_lo = max(f_res - delta_f, f_raw_lo)
             f_hi = min(f_res + delta_f, f_raw_hi)
-            self._scan_is_bint_based = True
+            self._scan_is_bloaded_based = True
         else:
             f_lo = max(f_res / self._step_ratio, f_raw_lo)
             f_hi = min(f_res * self._step_ratio, f_raw_hi)
-            self._scan_is_bint_based = False
+            self._scan_is_bloaded_based = False
 
         # Keep symmetric so the resonance stays at the scan centre
         half = min(f_res - f_lo, f_hi - f_res)
@@ -624,9 +662,9 @@ class ResonanceScanner:
             pts = ZOOM_PTS_MIN
             if self._zoom_grid_spacing is not None:
                 resolution = self._zoom_grid_spacing / _ZOOM_REFINEMENT_FACTOR
-                if self._scan_is_bint_based and self._bint_last is not None:
+                if self._scan_is_bloaded_based and self._bloaded_last is not None:
                     resolution = max(
-                        resolution, self._bint_last / _ZOOM_POINTS_PER_BINT
+                        resolution, self._bloaded_last / _ZOOM_POINTS_PER_BLOADED
                     )
                 pts = min(
                     ZOOM_PTS_MAX,
@@ -733,11 +771,12 @@ def _save_circle_svg(
 
     gamma_corr = gamma_grid * np.exp(1j * 4.0 * np.pi * grid * tau_s)
     center, radius = _fit_circle(gamma_corr)
-    f_res, bint = _compute_fres_bint(grid, gamma_corr)
+    f_res, bloaded = _compute_fres_bloaded(grid, gamma_corr)
+    bint = _intrinsic_bandwidth(center, radius, bloaded)
     theta_res = float(np.angle(-center))
 
     f_dense = np.geomspace(grid[0], grid[-1], 500)
-    delta_theta = 2.0 * np.arctan(2.0 * (f_dense - f_res) / bint)
+    delta_theta = 2.0 * np.arctan(2.0 * (f_dense - f_res) / bloaded)
     gamma_model = center + radius * np.exp(1j * (theta_res + delta_theta))
     mag_model = np.clip(np.abs(gamma_model), 0.0, 1.0 - 1e-12)
     swr_model = (1.0 + mag_model) / (1.0 - mag_model)
@@ -745,7 +784,7 @@ def _save_circle_svg(
     visible = f_dense[swr_model <= 6.0]
     if len(visible) >= 2:
         f_dense = np.linspace(visible[0], visible[-1], 300)
-        delta_theta = 2.0 * np.arctan(2.0 * (f_dense - f_res) / bint)
+        delta_theta = 2.0 * np.arctan(2.0 * (f_dense - f_res) / bloaded)
         gamma_model = center + radius * np.exp(1j * (theta_res + delta_theta))
         mag_model = np.clip(np.abs(gamma_model), 0.0, 1.0 - 1e-12)
         swr_model = (1.0 + mag_model) / (1.0 - mag_model)

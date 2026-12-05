@@ -81,7 +81,7 @@ const svg = {
 const common = {
     axes: [0, 100, 100, 0],
     center: [0.5, 0], radius: 0.45, theta: Math.PI,
-    fres: 7100000, bint: 200000, range: [7000000, 7200000],
+    fres: 7100000, bloaded: 200000, range: [7000000, 7200000],
     points: [[7000000, -0.5, -0.5, 5.83], [7100000, 0.2, 0.3, 2.13]],
 };
 function move(model, x, y, pathData = "M 0 97.89473684210526 L 100 97.89473684210526") {

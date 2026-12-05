@@ -169,10 +169,47 @@ def test_circle_frequency_fit_uses_all_points_not_two_neighbours() -> None:
     gamma = center + 0.25 * np.exp(1j * phase)
     gamma[5] = center + (gamma[5] - center) * np.exp(0.15j)
 
-    f_res, bint = vna_scan_peter._compute_fres_bint(frequencies, gamma)
+    f_res, bloaded = vna_scan_peter._compute_fres_bloaded(frequencies, gamma)
 
     assert f_res == pytest.approx(7_100_000, abs=1_500)
-    assert bint == pytest.approx(120_000, abs=1_000)
+    assert bloaded == pytest.approx(120_000, abs=1_000)
+
+
+@pytest.mark.parametrize("coupling", [0.25, 1.0, 3.0])
+@pytest.mark.parametrize("phase", [0.0, 0.7])
+def test_intrinsic_bandwidth_accounts_for_coupling(coupling: float, phase: float) -> None:
+    f_res, intrinsic = 7_100_000.0, 100_000.0
+    frequencies = np.linspace(f_res - 400_000, f_res + 400_000, 41)
+    detuning = 2 * (frequencies - f_res) / intrinsic
+    gamma = (1 - coupling + 1j * detuning) / (1 + coupling + 1j * detuning) * np.exp(1j * phase)
+    center, radius = vna_scan_peter._fit_circle(gamma)
+    fitted_frequency, loaded = vna_scan_peter._compute_fres_bloaded(frequencies, gamma)
+
+    assert fitted_frequency == pytest.approx(f_res)
+    assert loaded == pytest.approx(intrinsic * (1 + coupling))
+    assert vna_scan_peter._intrinsic_bandwidth(center, radius, loaded) == pytest.approx(intrinsic)
+
+
+def test_good_scan_reports_intrinsic_not_loaded_bandwidth() -> None:
+    search = ResonanceSearch(calibration())
+    search._state = ScanState.GOOD_SCAN
+    search._f_lo, search._f_hi = 7_000_000, 7_200_000
+    search._tau_best = 0.0
+    search._update_point_spacing()
+
+    result = scan(search)
+
+    assert result.state_after == ScanState.GOOD_SCAN
+    assert result.bint_est == pytest.approx(200_000 * 0.5 / 0.95, abs=1)
+
+
+@pytest.mark.parametrize(
+    ("center", "radius", "loaded"),
+    [(0j, 0.5, 100_000), (0.5 + 0j, 0, 100_000), (0.5 + 0j, 0.5, float("nan"))],
+)
+def test_intrinsic_bandwidth_rejects_invalid_circle(center, radius, loaded) -> None:
+    with pytest.raises(ValueError, match="Invalid circle or loaded bandwidth"):
+        vna_scan_peter._intrinsic_bandwidth(center, radius, loaded)
 
 
 def test_good_scan_loses_resonance_if_averaged_circle_is_invalid(monkeypatch) -> None:
@@ -184,7 +221,7 @@ def test_good_scan_loses_resonance_if_averaged_circle_is_invalid(monkeypatch) ->
     monkeypatch.setattr(
         vna_scan_peter, "_detect_tracked", lambda *args, **kwargs: next(detections)
     )
-    monkeypatch.setattr(vna_scan_peter, "_estimate_bint", lambda *_: 200_000.0)
+    monkeypatch.setattr(vna_scan_peter, "_estimate_bloaded", lambda *_: 200_000.0)
 
     result = scan(search)
 

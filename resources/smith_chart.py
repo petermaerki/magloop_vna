@@ -11,7 +11,8 @@ from pathlib import Path
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from matplotlib.patches import Polygon
+from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
+from matplotlib.textpath import TextToPath
 from matplotlib.ticker import FuncFormatter
 from matplotlib.transforms import ScaledTranslation
 from resources import constants
@@ -20,9 +21,10 @@ from resources.default import TARGET_RESONANCE_MHZ
 
 from magloop_vna.vna_scan_peter import (
     ScanResult,
-    _compute_fres_bint,
+    _compute_fres_bloaded,
     _draw_smith_chart,
     _fit_circle,
+    _intrinsic_bandwidth,
 )
 
 
@@ -91,8 +93,18 @@ def _format_mhz(value: float, _position: int) -> str:
     return label + "0" if label.endswith(".") else label
 
 
+def _add_rounded_bandwidth_line(ax, start, end, clip_path, gid, zorder) -> None:
+    line = FancyArrowPatch(
+        start, end, arrowstyle="-", shrinkA=1, shrinkB=1,
+        color=constants.COLOR_BLUE, linewidth=2, capstyle="round", zorder=zorder,
+    )
+    line.set_gid(gid)
+    ax.add_patch(line)
+    line.set_clip_path(clip_path)
+
+
 def _add_model_tooltips(
-    svg: str, axes, swr_ax, center, radius, theta, fres, bint, grid, corrected, measured_swr
+    svg: str, axes, swr_ax, center, radius, theta, fres, bloaded, grid, corrected, measured_swr
 ) -> str:
     hide_tooltip = (
         "const svg = this.ownerSVGElement || this; "
@@ -108,7 +120,7 @@ def _add_model_tooltips(
         "radius": radius,
         "theta": theta,
         "fres": fres,
-        "bint": bint,
+        "bloaded": bloaded,
         "range": [float(grid[0]), float(grid[-1])],
     }
     for name, model in models.items():
@@ -205,12 +217,15 @@ def smith_chart_svg(
         ):
             raise ValueError("Could not calculate a valid resonance circle")
         try:
-            f_res, bint = _compute_fres_bint(grid, corrected)
+            f_res, bloaded = _compute_fres_bloaded(grid, corrected)
+            bint = _intrinsic_bandwidth(center, radius, bloaded)
         except np.linalg.LinAlgError as e:
             raise ValueError("Could not fit the resonance bandwidth") from e
         if not (
             math.isfinite(f_res)
             and grid[0] <= f_res <= grid[-1]
+            and math.isfinite(bloaded)
+            and bloaded > 0
             and math.isfinite(bint)
             and bint > 0
         ):
@@ -218,8 +233,13 @@ def smith_chart_svg(
         theta_res = float(np.angle(-center))
         theta = np.linspace(0, 2 * np.pi, 300)
         f_dense = np.linspace(grid[0], grid[-1], 500)
-        delta = 2 * np.arctan(2 * (f_dense - f_res) / bint)
+        delta = 2 * np.arctan(2 * (f_dense - f_res) / bloaded)
         model = center + radius * np.exp(1j * (theta_res + delta))
+        band_frequencies = f_res + np.array([-bint / 2, bint / 2])
+        band_angles = theta_res + 2 * np.arctan(2 * (band_frequencies - f_res) / bloaded)
+        band_gamma = center + radius * np.exp(1j * band_angles)
+        loaded_frequencies = f_res + np.array([-bloaded / 2, bloaded / 2])
+        loaded_gamma = center + radius * np.exp(1j * (theta_res + np.array([-np.pi / 2, np.pi / 2])))
     fig = Figure(figsize=(10.2, 5.6 if resonance is not None else 4.6))
     ax, swr_ax = fig.subplots(
         1, 2, gridspec_kw={"width_ratios": [1.1, 0.825], "wspace": 0.08}
@@ -257,6 +277,21 @@ def smith_chart_svg(
             )
             marker.set_gid(f"calibration-{name}-start")
     if resonance is not None:
+        intrinsic_angle = 2 * np.arctan(bint / bloaded)
+        green_angles = np.concatenate((
+            np.linspace(-np.pi / 2, -intrinsic_angle, 101),
+            np.linspace(intrinsic_angle, np.pi / 2, 101),
+        ))
+        blue_angles = np.linspace(-intrinsic_angle, intrinsic_angle, 151)
+        for angles, color, gid in (
+            (green_angles, constants.COLOR_GREEN, "resonance-loaded-fill"),
+            (blue_angles, constants.COLOR_BLUE, "resonance-intrinsic-fill"),
+        ):
+            boundary = center + radius * np.exp(1j * (theta_res + angles))
+            (area,) = ax.fill(
+                boundary.real, boundary.imag, color=color, alpha=0.15, linewidth=0, zorder=1
+            )
+            area.set_gid(gid)
         (circle,) = ax.plot(
             center.real + radius * np.cos(theta),
             center.imag + radius * np.sin(theta),
@@ -265,40 +300,38 @@ def smith_chart_svg(
             zorder=2,
         )
         circle.set_gid("resonance-circle")
+        for endpoints, gid, color in (
+            (band_gamma, "resonance-bandwidth-arc", constants.COLOR_BLUE),
+            (loaded_gamma, "resonance-loaded-bandwidth-smith", constants.COLOR_GREEN),
+        ):
+            (bandwidth_line,) = ax.plot(
+                endpoints.real,
+                endpoints.imag,
+                color=color,
+                linewidth=3,
+                zorder=2.5,
+            )
+            bandwidth_line.set_gid(gid)
+            bandwidth_line.set_visible(False)
+        _add_rounded_bandwidth_line(
+            ax,
+            (band_gamma[0].real, band_gamma[0].imag),
+            (band_gamma[1].real, band_gamma[1].imag),
+            Circle((center.real, center.imag), radius, transform=ax.transData),
+            "resonance-bandwidth-arc",
+            2.5,
+        )
         (hover_circle,) = ax.plot(
             center.real + radius * np.cos(theta),
             center.imag + radius * np.sin(theta),
             color="black", alpha=0, linewidth=24, zorder=20,
         )
         hover_circle.set_gid("resonance-hover-smith")
-        dx, dy = radius * math.cos(theta_res), radius * math.sin(theta_res)
-        (arrow,) = ax.plot(
-            [center.real - dx, center.real + dx],
-            [center.imag - dy, center.imag + dy],
-            color=constants.COLOR_BLUE,
-            linewidth=3,
-            zorder=3,
-        )
-        arrow.set_gid("resonance-diameter")
-        tip_x, tip_y = center.real + dx, center.imag + dy
-        arrowhead = Polygon(
-            [
-                (tip_x, tip_y),
-                (tip_x - 0.25 * dx + 0.12 * dy, tip_y - 0.25 * dy - 0.12 * dx),
-                (tip_x - 0.25 * dx - 0.12 * dy, tip_y - 0.25 * dy + 0.12 * dx),
-            ],
-            closed=True,
-            facecolor=constants.COLOR_BLUE,
-            edgecolor="none",
-            zorder=3,
-        )
-        arrowhead.set_gid("resonance-arrowhead")
-        ax.add_patch(arrowhead)
         points = ax.scatter(
             corrected.real,
             corrected.imag,
-            s=50,
-            color=constants.COLOR_RED,
+            s=9,
+            color=constants.COLOR_BLACK,
             linewidths=0,
             zorder=21,
         )
@@ -314,6 +347,8 @@ def smith_chart_svg(
             [value.imag for value in live],
             color="#e63946",
             marker="o",
+            markerfacecolor=constants.COLOR_BLACK,
+            markeredgecolor=constants.COLOR_BLACK,
             markersize=3,
             linewidth=1.0,
             label="Live S11",
@@ -369,21 +404,45 @@ def smith_chart_svg(
         line.set_gid(f"calibration-{name}-swr")
     if resonance is not None:
         frequency_ranges.append(grid)
-        bandwidth_khz = f"{bint / 1e3:.1f}".removesuffix(".0")
         bandwidth_fontsize = 18
-        bandwidth_label = swr_ax.text(
-            0.98,
-            0.02,
-            "$B_{\\mathrm{int}}$\n" + f"{bandwidth_khz} kHz",
-            transform=swr_ax.transAxes
-            + ScaledTranslation(0, -bandwidth_fontsize / (3 * 72), fig.dpi_scale_trans),
-            ha="right",
-            multialignment="right",
-            va="bottom",
-            fontsize=bandwidth_fontsize,
-            zorder=6,
-        )
-        bandwidth_label.set_gid("resonance-bandwidth")
+        for bandwidth, title, x, align, color, gid in (
+            (bloaded, r"$B_{\mathrm{3dB}}$", 0.02, "left",
+             constants.COLOR_GREEN, "resonance-loaded-bandwidth"),
+            (bint, r"$B_{\mathrm{int}}$", 0.98, "right",
+             constants.COLOR_BLUE, "resonance-bandwidth"),
+        ):
+            bandwidth_khz = f"{bandwidth / 1e3:.1f}".removesuffix(".0")
+            bandwidth_label = swr_ax.text(
+                x,
+                0.02,
+                f"{title}\n{bandwidth_khz} kHz",
+                transform=swr_ax.transAxes
+                + ScaledTranslation(0, -bandwidth_fontsize / (3 * 72), fig.dpi_scale_trans),
+                ha=align,
+                multialignment=align,
+                va="bottom",
+                fontsize=bandwidth_fontsize,
+                color=color,
+                zorder=6,
+            )
+            bandwidth_label.set_gid(gid)
+            if gid == "resonance-loaded-bandwidth":
+                title_width, _, _ = TextToPath().get_text_width_height_descent(
+                    title, bandwidth_label.get_fontproperties(), ismath=True
+                )
+                loaded_suffix = swr_ax.annotate(
+                    "(loaded)",
+                    xy=(0, 1),
+                    xycoords=bandwidth_label,
+                    xytext=(title_width, 0),
+                    textcoords="offset points",
+                    ha="left",
+                    va="top",
+                    fontsize=10,
+                    color=color,
+                    zorder=6,
+                )
+                loaded_suffix.set_gid("resonance-loaded-suffix")
         magnitude = np.clip(np.abs(corrected), 0, 1 - 1e-12)
         measured_swr = np.clip((1 + magnitude) / (1 - magnitude), 1, 6)
         model_magnitude = np.clip(np.abs(model), 0, 1 - 1e-12)
@@ -392,20 +451,74 @@ def smith_chart_svg(
             f_dense / 1e6, model_swr, color=constants.COLOR_GREEN, linewidth=2, zorder=3
         )
         curve.set_gid("resonance-swr")
+        band_swr_levels = []
+        for frequencies, endpoints, gid, color in (
+            (band_frequencies, band_gamma, "resonance-bandwidth-swr", constants.COLOR_BLUE),
+            (loaded_frequencies, loaded_gamma, "resonance-loaded-bandwidth-swr", constants.COLOR_GREEN),
+        ):
+            band_magnitude = np.clip(np.abs(endpoints), 0, 1 - 1e-12)
+            band_swr = np.clip((1 + band_magnitude) / (1 - band_magnitude), 1, 10)
+            band_swr_levels.append(float(np.mean(band_swr)))
+            (bandwidth_swr,) = swr_ax.plot(
+                frequencies / 1e6,
+                band_swr,
+                color=color, linewidth=3, zorder=3.5,
+            )
+            bandwidth_swr.set_gid(gid)
+            bandwidth_swr.set_visible(False)
+            if color == constants.COLOR_BLUE:
+                _add_rounded_bandwidth_line(
+                    swr_ax,
+                    (frequencies[0] / 1e6, band_swr[0]),
+                    (frequencies[1] / 1e6, band_swr[1]),
+                    Rectangle(
+                        (frequencies[0] / 1e6, 1),
+                        (frequencies[1] - frequencies[0]) / 1e6,
+                        5,
+                        transform=swr_ax.transData,
+                    ),
+                    gid,
+                    3.5,
+                )
+            frequency_ranges.append(frequencies)
+        fill_frequencies = np.sort(np.concatenate((
+            np.linspace(loaded_frequencies[0], loaded_frequencies[1], 500),
+            band_frequencies,
+            [f_res],
+        )))
+        fill_angles = theta_res + 2 * np.arctan(2 * (fill_frequencies - f_res) / bloaded)
+        fill_gamma = center + radius * np.exp(1j * fill_angles)
+        fill_magnitude = np.clip(np.abs(fill_gamma), 0, 1 - 1e-12)
+        fill_swr = np.clip((1 + fill_magnitude) / (1 - fill_magnitude), 1, 10)
+        intrinsic_swr, loaded_swr = band_swr_levels
+        green_area = swr_ax.fill_between(
+            fill_frequencies / 1e6,
+            np.maximum(fill_swr, intrinsic_swr),
+            loaded_swr,
+            color=constants.COLOR_GREEN, alpha=0.15, linewidth=0, zorder=1,
+        )
+        green_area.set_gid("resonance-loaded-swr-fill")
+        within_intrinsic = (fill_frequencies >= band_frequencies[0]) & (
+            fill_frequencies <= band_frequencies[1]
+        )
+        blue_area = swr_ax.fill_between(
+            fill_frequencies / 1e6,
+            fill_swr,
+            intrinsic_swr,
+            where=within_intrinsic,
+            color=constants.COLOR_BLUE, alpha=0.15, linewidth=0, zorder=1,
+        )
+        blue_area.set_gid("resonance-intrinsic-swr-fill")
         (hover_swr,) = swr_ax.plot(
             f_dense / 1e6, model_swr,
             color="black", alpha=0, linewidth=24, zorder=20,
         )
         hover_swr.set_gid("resonance-hover-swr")
-        marker = swr_ax.axvline(
-            f_res / 1e6, color=constants.COLOR_BLUE, linewidth=2.4, zorder=4
-        )
-        marker.set_gid("resonance-frequency")
         points = swr_ax.scatter(
             grid / 1e6,
             measured_swr,
-            s=50,
-            color=constants.COLOR_RED,
+            s=9,
+            color=constants.COLOR_BLACK,
             linewidths=0,
             zorder=21,
         )
@@ -423,6 +536,8 @@ def smith_chart_svg(
             color="#e63946",
             linewidth=1.0,
             marker="o",
+            markerfacecolor=constants.COLOR_BLACK,
+            markeredgecolor=constants.COLOR_BLACK,
             markersize=3,
             zorder=4,
         )
@@ -442,7 +557,7 @@ def smith_chart_svg(
     if resonance is not None:
         if not math.isfinite(target_frequency_hz) or target_frequency_hz <= 0:
             raise ValueError("Target resonance must be finite and positive")
-        low, high = target_frequency_hz - bint / 2, target_frequency_hz + bint / 2
+        low, high = target_frequency_hz - bint, target_frequency_hz + bint
         if not (
             math.isfinite(low)
             and math.isfinite(high)
@@ -517,9 +632,9 @@ def smith_chart_svg(
         tuning_ax.set_xticks(
             [low, target_frequency_hz, high],
             [
-                r"−0.5 $B_{\mathrm{int}}$",
+                r"−$B_{\mathrm{int}}$",
                 f"{target_frequency_hz / 1e6:.6f}",
-                r"+0.5 $B_{\mathrm{int}}$",
+                r"+$B_{\mathrm{int}}$",
             ],
         )
         frequency_difference = f"{(f_res - target_frequency_hz) / 1e6:+.6f}"
@@ -552,6 +667,6 @@ def smith_chart_svg(
     svg = svg_buffer.getvalue().decode("utf-8")
     if resonance is not None:
         svg = _add_model_tooltips(
-            svg, ax, swr_ax, center, radius, theta_res, f_res, bint, grid, corrected, measured_swr
+            svg, ax, swr_ax, center, radius, theta_res, f_res, bloaded, grid, corrected, measured_swr
         )
     return svg

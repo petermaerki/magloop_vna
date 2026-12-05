@@ -41,14 +41,14 @@ class ResonanceSearch(scanner.ResonanceScanner):
             "ZOOM_PTS_MIN",
             "ZOOM_PTS_MAX",
             "_ZOOM_REFINEMENT_FACTOR",
-            "_ZOOM_POINTS_PER_BINT",
+            "_ZOOM_POINTS_PER_BLOADED",
             "GOOD_PTS_MIN",
             "GOOD_PTS_MAX",
             "GOOD_PTS",
             "MIN_STEP_RATIO",
             "_CIRCLE_MIN_PTS",
             "_ARC_TAN",
-            "_BINT_SAFETY",
+            "_BLOADED_SAFETY",
         ):
             setattr(scanner, name, getattr(constants, name))
         self._calibration = calibration

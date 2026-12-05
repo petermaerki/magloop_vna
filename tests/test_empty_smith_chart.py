@@ -56,6 +56,10 @@ def test_swr_chart_uses_live_frequencies_and_swr_values(monkeypatch) -> None:
     assert len(swr.get_ygridlines()) == 6
     assert list(swr.lines[0].get_ydata()[:2]) == pytest.approx([1, 3])
     assert math.isnan(swr.lines[0].get_ydata()[2])
+    for axis, gid in ((figure.axes[0], "live-s11"), (swr, "live-swr")):
+        line = next(line for line in axis.lines if line.get_gid() == gid)
+        assert line.get_markerfacecolor() == "#000000"
+        assert line.get_markeredgecolor() == "#000000"
     assert 'id="live-swr"' in svg
     assert "data-resonance-model" not in svg
     assert "onpointermove" not in svg
@@ -123,12 +127,37 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
         calibrations={"short": measurement((-0.5 + 0j, 0j), (100_000, 100_000_000))},
     )
     smith, swr, resistance_bar, tuning_bar = figure.axes
+    intrinsic = 200_000 * abs(center) / (abs(center) + 0.45)
     circle = next(line for line in smith.lines if line.get_gid() == "resonance-circle")
-    arrow = next(line for line in smith.lines if line.get_gid() == "resonance-diameter")
-    arrowhead = next(patch for patch in smith.patches if patch.get_gid() == "resonance-arrowhead")
+    bandwidth_smith = next(
+        line for line in smith.lines if line.get_gid() == "resonance-bandwidth-arc"
+    )
+    green_fill = next(patch for patch in smith.patches if patch.get_gid() == "resonance-loaded-fill")
+    blue_fill = next(patch for patch in smith.patches if patch.get_gid() == "resonance-intrinsic-fill")
+    rounded_smith = next(
+        patch for patch in smith.patches if patch.get_gid() == "resonance-bandwidth-arc"
+    )
+    rounded_swr = next(
+        patch for patch in swr.patches if patch.get_gid() == "resonance-bandwidth-swr"
+    )
     model = next(line for line in swr.lines if line.get_gid() == "resonance-swr")
-    marker = next(line for line in swr.lines if line.get_gid() == "resonance-frequency")
+    bandwidth_swr = next(line for line in swr.lines if line.get_gid() == "resonance-bandwidth-swr")
+    loaded_swr = next(
+        line for line in swr.lines if line.get_gid() == "resonance-loaded-bandwidth-swr"
+    )
+    green_swr_fill = next(
+        item for item in swr.collections if item.get_gid() == "resonance-loaded-swr-fill"
+    )
+    blue_swr_fill = next(
+        item for item in swr.collections if item.get_gid() == "resonance-intrinsic-swr-fill"
+    )
     bandwidth_label = next(text for text in swr.texts if text.get_gid() == "resonance-bandwidth")
+    loaded_label = next(
+        text for text in swr.texts if text.get_gid() == "resonance-loaded-bandwidth"
+    )
+    loaded_suffix = next(
+        text for text in swr.texts if text.get_gid() == "resonance-loaded-suffix"
+    )
     points = next(item for item in smith.collections if item.get_gid() == "live-s11")
     swr_points = next(item for item in swr.collections if item.get_gid() == "live-swr")
     for axis, name, visible_points in (
@@ -139,7 +168,7 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
             item for item in axis.collections if item.get_gid() == f"resonance-hover-{name}-points"
         )
         assert hover_curve.get_linewidth() == 24
-        assert hit_points.get_sizes() == pytest.approx(visible_points.get_sizes() * 4)
+        assert hit_points.get_sizes() == pytest.approx([200])
         np.testing.assert_allclose(hit_points.get_offsets(), visible_points.get_offsets())
         assert hit_points.get_alpha() == 0
         assert hit_points.get_zorder() > hover_curve.get_zorder()
@@ -151,42 +180,100 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
         swr_points.get_offsets()[:, 1], np.clip((1 + abs(corrected)) / (1 - abs(corrected)), 1, 6)
     )
     assert circle.get_color() == model.get_color() == "#00aa00"
-    assert arrow.get_color() == marker.get_color() == "#4477cc"
+    assert bandwidth_smith.get_color() == "#4477cc"
+    for axis, ids in (
+        (smith, ("resonance-bandwidth-arc", "resonance-loaded-bandwidth-smith")),
+        (swr, ("resonance-bandwidth-swr", "resonance-loaded-bandwidth-swr")),
+    ):
+        for gid in ids:
+            assert not next(line for line in axis.lines if line.get_gid() == gid).get_visible()
+    assert rounded_smith.get_capstyle() == rounded_swr.get_capstyle() == "round"
+    assert rounded_smith.get_linewidth() == rounded_swr.get_linewidth() == model.get_linewidth()
+    assert rounded_smith.get_clip_path() is not None
+    assert rounded_swr.get_clip_box() is not None
+    endpoints = np.asarray(bandwidth_smith.get_xdata()) + 1j * np.asarray(
+        bandwidth_smith.get_ydata()
+    )
+    band_frequencies = 7_100_000 + np.array([-intrinsic / 2, intrinsic / 2])
+    expected_angles = theta_res + 2 * np.arctan(2 * (band_frequencies - 7_100_000) / 200_000)
+    np.testing.assert_allclose(endpoints, center + 0.45 * np.exp(1j * expected_angles))
+    assert bandwidth_swr.get_color() == "#4477cc"
+    np.testing.assert_allclose(
+        bandwidth_swr.get_xdata(),
+        [7.1 - intrinsic / 2e6, 7.1 + intrinsic / 2e6],
+    )
+    endpoint_magnitude = np.abs(endpoints)
+    np.testing.assert_allclose(
+        bandwidth_swr.get_ydata(),
+        (1 + endpoint_magnitude) / (1 - endpoint_magnitude),
+    )
     assert circle.get_linewidth() == model.get_linewidth() == 2
-    assert arrow.get_linewidth() == 3
-    tip, corner1, corner2, closing = arrowhead.get_xy()
-    np.testing.assert_allclose(tip, [arrow.get_xdata()[1], arrow.get_ydata()[1]])
-    np.testing.assert_allclose(closing, tip)
-    assert np.linalg.norm(corner1 - corner2) == pytest.approx(0.24 * 0.45)
-    assert np.linalg.norm(tip - (corner1 + corner2) / 2) == pytest.approx(0.25 * 0.45)
-    assert arrowhead.get_facecolor() == to_rgba("#4477cc")
+    intrinsic_midpoint = np.mean(endpoints)
+    gamma_res = center - 0.45 * center / abs(center)
+    green_point = (center + intrinsic_midpoint) / 2
+    blue_point = (intrinsic_midpoint + gamma_res) / 2
+    for fill, color, inside, outside in (
+        (green_fill, "#00aa00", green_point, blue_point),
+        (blue_fill, "#4477cc", blue_point, green_point),
+    ):
+        assert fill.get_facecolor() == to_rgba(color, 0.15)
+        assert fill.get_zorder() < circle.get_zorder()
+        assert fill.get_path().contains_point((inside.real, inside.imag))
+        assert not fill.get_path().contains_point((outside.real, outside.imag))
+    intrinsic_level = float(np.mean(bandwidth_swr.get_ydata()))
+    loaded_level = float(np.mean(loaded_swr.get_ydata()))
+    resonance_level = (1 + abs(gamma_res)) / (1 - abs(gamma_res))
+    for fill, color, inside, outside in (
+        (green_swr_fill, "#00aa00", (intrinsic_level + loaded_level) / 2,
+         (resonance_level + intrinsic_level) / 2),
+        (blue_swr_fill, "#4477cc", (resonance_level + intrinsic_level) / 2,
+         (intrinsic_level + loaded_level) / 2),
+    ):
+        np.testing.assert_allclose(fill.get_facecolor()[0], to_rgba(color, 0.15))
+        assert fill.get_paths()[0].contains_point((7.1, inside))
+        assert not fill.get_paths()[0].contains_point((7.1, outside))
+    for axis, ids in (
+        (smith, ("resonance-diameter", "resonance-loaded-smith", "resonance-intrinsic-smith")),
+        (swr, ("resonance-frequency", "resonance-loaded-swr", "resonance-intrinsic-swr")),
+    ):
+        assert all(line.get_gid() not in ids for line in axis.lines)
+    assert not any(patch.get_gid() == "resonance-arrowhead" for patch in smith.patches)
     assert all(
         line.get_linewidth() == 3 for line in smith.lines if line.get_color() == "#4477cc"
     )
-    assert marker.get_linewidth() == pytest.approx(2.4)
-    assert points.get_sizes() == pytest.approx([50])
-    assert swr_points.get_sizes() == pytest.approx([50])
-    assert marker.get_xdata() == pytest.approx([7.1, 7.1])
+    assert points.get_sizes() == pytest.approx([9])
+    assert swr_points.get_sizes() == pytest.approx([9])
+    np.testing.assert_allclose(points.get_facecolors(), [to_rgba("#000000")])
+    np.testing.assert_allclose(swr_points.get_facecolors(), [to_rgba("#000000")])
+    assert np.sqrt(points.get_sizes()[0]) == model.get_linewidth() + 1
     assert min(model.get_ydata()) == pytest.approx((1 + 0.05) / (1 - 0.05), abs=1e-4)
     assert swr.get_xlim() == pytest.approx((0.1, 100))
-    gamma_res = center - 0.45 * center / abs(center)
     resistance = abs(50 * (1 + gamma_res) / (1 - gamma_res))
     assert resistance_bar.get_xlim() == pytest.approx((40, 60))
     assert resistance_bar.patches[0].get_width() == pytest.approx(resistance - 50)
     assert resistance_bar.patches[0].get_facecolor() == to_rgba("#ff9900")
     assert resistance_bar.get_title() == f"|Z| = {resistance:.1f} Ω"
-    assert tuning_bar.get_xlim() == pytest.approx((target - 100_000, target + 100_000))
+    assert tuning_bar.get_xlim() == pytest.approx((target - intrinsic, target + intrinsic))
     assert tuning_bar.patches[0].get_width() == pytest.approx(7_100_000 - target)
     assert tuning_bar.patches[0].get_facecolor() == to_rgba("#4477cc")
-    assert tuning_bar.get_xticks() == pytest.approx((target - 100_000, target, target + 100_000))
+    assert tuning_bar.get_xticks() == pytest.approx(
+        (target - intrinsic, target, target + intrinsic)
+    )
     assert [label.get_text() for label in tuning_bar.get_xticklabels()] == [
-        r"−0.5 $B_{\mathrm{int}}$",
+        r"−$B_{\mathrm{int}}$",
         f"{target / 1e6:.6f}",
-        r"+0.5 $B_{\mathrm{int}}$",
+        r"+$B_{\mathrm{int}}$",
     ]
-    assert bandwidth_label.get_text() == "$B_{\\mathrm{int}}$\n200 kHz"
+    assert bandwidth_label.get_text() == "$B_{\\mathrm{int}}$\n105.3 kHz"
+    assert bandwidth_label.get_color() == "#4477cc"
     assert bandwidth_label.get_horizontalalignment() == "right"
     assert bandwidth_label.get_bbox_patch() is None
+    assert loaded_label.get_text() == "$B_{\\mathrm{3dB}}$\n200 kHz"
+    assert loaded_label.get_color() == "#00aa00"
+    assert loaded_label.get_horizontalalignment() == "left"
+    assert loaded_suffix.get_text() == "(loaded)"
+    assert loaded_suffix.get_fontsize() < loaded_label.get_fontsize()
+    assert loaded_suffix.get_color() == loaded_label.get_color()
     assert tuning_bar.get_title() == frequency_title
     for bar in (resistance_bar, tuning_bar):
         assert bar.title.get_fontsize() == 18
@@ -199,6 +286,16 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     single_line.remove()
     swr_bounds = swr.get_window_extent(canvas.get_renderer())
     assert swr_bounds.contains(bandwidth_bounds.x1, bandwidth_bounds.y1)
+    expected_clip_x = swr.transData.transform(
+        np.column_stack((bandwidth_swr.get_xdata(), [1, 1]))
+    )[:, 0]
+    np.testing.assert_allclose(rounded_swr.get_clip_box().get_points()[:, 0], expected_clip_x)
+    loaded_bounds = loaded_label.get_window_extent(canvas.get_renderer())
+    assert swr_bounds.contains(loaded_bounds.x0, loaded_bounds.y1)
+    assert not bandwidth_bounds.overlaps(loaded_bounds)
+    suffix_bounds = loaded_suffix.get_window_extent(canvas.get_renderer())
+    assert swr_bounds.contains(suffix_bounds.x1, suffix_bounds.y1)
+    assert not bandwidth_bounds.overlaps(suffix_bounds)
     original_position = swr.transAxes.transform((0.98, 0.02))
     actual_position = bandwidth_label.get_transform().transform(bandwidth_label.get_position())
     assert actual_position[0] == pytest.approx(original_position[0])
@@ -232,15 +329,119 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     assert new_gap == pytest.approx(old_gap / 2, abs=1)
     assert 'id="calibration-short-swr"' in svg
     assert 'id="resonance-circle"' in svg
-    assert 'id="resonance-arrowhead"' in svg
+    assert 'id="resonance-bandwidth-arc"' in svg
+    assert 'id="resonance-bandwidth-swr"' in svg
+    assert "stroke-linecap: round" in svg
+    assert 'id="resonance-loaded-bandwidth-smith"' not in svg
+    assert 'id="resonance-loaded-bandwidth-swr"' not in svg
+    assert 'id="resonance-loaded-fill"' in svg
+    assert 'id="resonance-intrinsic-fill"' in svg
+    assert 'id="resonance-loaded-swr-fill"' in svg
+    assert 'id="resonance-intrinsic-swr-fill"' in svg
+    assert 'id="resonance-diameter"' not in svg
+    assert 'id="resonance-frequency"' not in svg
+    assert 'id="resonance-loaded-bandwidth"' in svg
+    assert 'id="resonance-loaded-suffix"' in svg
+    assert 'id="resonance-arrowhead"' not in svg
     assert 'id="resonance-swr"' in svg
     assert 'id="resonance-resistance-bar"' in svg
     assert 'id="resonance-tuning-bar"' in svg
     assert frequency_title in svg
     assert resistance_bar.get_title() in svg
-    assert r"−0.5 $B_{\mathrm{int}}$" in svg
-    assert r"+0.5 $B_{\mathrm{int}}$" in svg
+    assert r"−$B_{\mathrm{int}}$" in svg
+    assert r"+$B_{\mathrm{int}}$" in svg
     assert 'id="resonance-bandwidth"' in svg
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (7_050_000, 7_150_000),
+        (6_900_000, 7_300_000),
+    ],
+)
+def test_swr_bandwidth_shows_both_endpoints(monkeypatch, start, end) -> None:
+    figure = Figure(figsize=(10.2, 5.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    grid = np.linspace(start, end, 13)
+    gamma = 0.5 + 0.45 * np.exp(
+        1j * (np.pi + 2 * np.arctan(2 * (grid - 7_100_000) / 200_000))
+    )
+    result = ScanResult(
+        ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
+        SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid, gamma, 7_100_000, 0.0, 200_000, True,
+    )
+    smith_chart_svg(resonance=result)
+    swr = figure.axes[1]
+    band = next(line for line in swr.lines if line.get_gid() == "resonance-bandwidth-swr")
+    expected = [7.1 - (0.1 * 0.5 / 0.95), 7.1 + (0.1 * 0.5 / 0.95)]
+    np.testing.assert_allclose(band.get_xdata(), expected)
+    green_fill = next(item for item in swr.collections if item.get_gid() == "resonance-loaded-swr-fill")
+    blue_fill = next(item for item in swr.collections if item.get_gid() == "resonance-intrinsic-swr-fill")
+    green_x = green_fill.get_paths()[0].vertices[:, 0]
+    blue_x = blue_fill.get_paths()[0].vertices[:, 0]
+    np.testing.assert_allclose([green_x.min(), green_x.max()], [7.0, 7.2])
+    np.testing.assert_allclose([blue_x.min(), blue_x.max()], expected)
+    np.testing.assert_allclose(
+        swr.get_xlim(), [min(start / 1e6, 7.0), max(end / 1e6, 7.2)]
+    )
+
+
+def test_matched_resonance_shows_intrinsic_band_at_swr_2_62(monkeypatch) -> None:
+    figure = Figure(figsize=(10.2, 5.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    grid = np.linspace(6_900_000, 7_300_000, 21)
+    detuning = 2 * (grid - 7_100_000) / 100_000
+    gamma = 1j * detuning / (2 + 1j * detuning)
+    result = ScanResult(
+        ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
+        SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid, gamma, 7_100_000, 0.0, 100_000, True,
+    )
+    smith_chart_svg(resonance=result, target_frequency_hz=7_100_000)
+    smith, swr, _, tuning = figure.axes
+    band = next(line for line in swr.lines if line.get_gid() == "resonance-bandwidth-swr")
+    band_smith = next(line for line in smith.lines if line.get_gid() == "resonance-bandwidth-arc")
+    loaded_swr = next(
+        line for line in swr.lines if line.get_gid() == "resonance-loaded-bandwidth-swr"
+    )
+    loaded_smith = next(
+        line for line in smith.lines if line.get_gid() == "resonance-loaded-bandwidth-smith"
+    )
+    rounded_smith = next(
+        patch for patch in smith.patches if patch.get_gid() == "resonance-bandwidth-arc"
+    )
+    rounded_swr = next(
+        patch for patch in swr.patches if patch.get_gid() == "resonance-bandwidth-swr"
+    )
+    label = next(text for text in swr.texts if text.get_gid() == "resonance-bandwidth")
+    np.testing.assert_allclose(band.get_xdata(), [7.05, 7.15])
+    np.testing.assert_allclose(band.get_ydata(), (3 + np.sqrt(5)) / 2, atol=1e-4)
+    band_gamma = np.asarray(band_smith.get_xdata()) + 1j * np.asarray(band_smith.get_ydata())
+    assert len(band_gamma) == 2
+    edge_magnitude = np.abs(band_gamma)
+    np.testing.assert_allclose((1 + edge_magnitude) / (1 - edge_magnitude), (3 + np.sqrt(5)) / 2)
+    loaded_gamma = np.asarray(loaded_smith.get_xdata()) + 1j * np.asarray(loaded_smith.get_ydata())
+    np.testing.assert_allclose(loaded_gamma, [0.5 + 0.5j, 0.5 - 0.5j], atol=1e-12)
+    np.testing.assert_allclose(loaded_swr.get_xdata(), [7.0, 7.2])
+    np.testing.assert_allclose(loaded_swr.get_ydata(), 3 + np.sqrt(8), atol=1e-12)
+    assert loaded_smith.get_color() == loaded_swr.get_color() == "#00aa00"
+    assert loaded_smith.get_linewidth() == loaded_swr.get_linewidth() == 3
+    FigureCanvasAgg(figure).draw()
+    for axis, original, rounded in (
+        (smith, band_smith, rounded_smith), (swr, band, rounded_swr)
+    ):
+        model_endpoints = axis.transData.transform(
+            np.column_stack((original.get_xdata(), original.get_ydata()))
+        )
+        line_endpoints = rounded.get_transform().transform(
+            rounded.get_path().vertices[[0, -1]]
+        )
+        distances = np.linalg.norm(model_endpoints - line_endpoints, axis=1)
+        np.testing.assert_allclose(distances, figure.dpi / 72, atol=0.1)
+    assert label.get_text() == "$B_{\\mathrm{int}}$\n100 kHz"
+    assert tuning.get_xlim() == pytest.approx((7_000_000, 7_200_000))
 
 
 def test_model_hover_metadata_matches_circle_and_axes() -> None:
@@ -269,7 +470,7 @@ def test_model_hover_metadata_matches_circle_and_axes() -> None:
         assert model["center"] == pytest.approx([center.real, center.imag])
         assert model["radius"] == pytest.approx(radius)
         assert model["fres"] == pytest.approx(fres)
-        assert model["bint"] == pytest.approx(bint)
+        assert model["bloaded"] == pytest.approx(bint)
         assert model["range"] == [grid[0], grid[-1]]
         assert group.attrib["pointer-events"] == "stroke"
         assert group.attrib["onpointerleave"] == root.attrib["onpointerleave"]
@@ -319,7 +520,7 @@ def test_impedance_bar_shows_magnitude_of_complex_impedance(monkeypatch) -> None
     figure = Figure(figsize=(10.2, 5.6))
     monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
     monkeypatch.setattr(
-        smith_chart, "_compute_fres_bint", lambda *_: (7_100_000.0, 100_000.0)
+        smith_chart, "_compute_fres_bloaded", lambda *_: (7_100_000.0, 100_000.0)
     )
     grid = np.linspace(7_000_000, 7_200_000, 11)
     gamma_res = 0.25 + 0.35j
