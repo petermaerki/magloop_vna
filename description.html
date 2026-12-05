@@ -11,10 +11,10 @@
   <main class="description">
     <h1 class="font-semibold text-xl">magloop_vna description</h1>
     <section id="resistance" class="resistance_help_content">
-      <h2 class="font-semibold text-lg">Resistance (Ohm)</h2>
-      <p>For optimal power transfer from the transmitter to the antenna, the antenna should have a resistance of 50 Ω at resonance.</p>
-      <p>Some magnetic loop antennas have adjustable coupling. If the resonance circle does not reach the center of the Smith chart and the orange bar points to the left, the coupling is too weak. Increase the coupling until the circle passes through the center and the resistance is close to 50 Ω.</p>
-      <p>The diagrams below show ways to increase coupling.</p>
+      <h2 class="font-semibold text-lg">Impedance magnitude |Z| (Ohm)</h2>
+      <p>The orange bar shows the impedance magnitude at the resonance point of the fitted circle, after the estimated cable-delay correction. Its scale is limited to 40–60 Ω; the displayed number shows the full value.</p>
+      <p>For a 50 Ω match, the impedance should be close to 50 + j0 Ω. A magnitude |Z| of 50 Ω alone does not guarantee a match; also check how close the resonance circle comes to the center of the Smith chart.</p>
+      <p>Some magnetic loop antennas have adjustable coupling. The diagrams below show ways to increase coupling.</p>
       <figure>
         <img src="./static/coupling_gamma.svg" alt="Gamma match with two possible adjustments">
         <figcaption>Gamma match: bend the conductor toward the center of the main loop, or move its contact point along the loop, to increase coupling.</figcaption>
@@ -32,7 +32,6 @@
         <figcaption>Rotatable coupling loop: turning it out of the plane of the main loop reduces coupling; turning it back increases coupling.</figcaption>
       </figure>
       <p>Adjusting coupling can also change the resonance frequency. Repeat both adjustments until the antenna is tuned.</p>
-      <p>If the coupling is too strong, the resistance is above 50 Ω and the orange bar points right. Adjust in the opposite direction to reduce the coupling.</p>
     </section>
     <section id="frequency">
       <h2 class="font-semibold text-lg">Frequency (MHz)</h2>

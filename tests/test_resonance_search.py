@@ -160,6 +160,38 @@ def test_detrended_phase_rejects_zero_width_frequency_range() -> None:
         _detrended_phase(np.ones(6), np.ones(6, dtype=complex))
 
 
+def test_circle_frequency_fit_uses_all_points_not_two_neighbours() -> None:
+    frequencies = np.linspace(6_900_000, 7_300_000, 13)
+    center = 0.5 + 0.2j
+    phase = np.angle(-center) + 2 * np.arctan(
+        2 * (frequencies - 7_100_000) / 120_000
+    )
+    gamma = center + 0.25 * np.exp(1j * phase)
+    gamma[5] = center + (gamma[5] - center) * np.exp(0.15j)
+
+    f_res, bint = vna_scan_peter._compute_fres_bint(frequencies, gamma)
+
+    assert f_res == pytest.approx(7_100_000, abs=1_500)
+    assert bint == pytest.approx(120_000, abs=1_000)
+
+
+def test_good_scan_loses_resonance_if_averaged_circle_is_invalid(monkeypatch) -> None:
+    search = ResonanceSearch(calibration())
+    search._state = ScanState.GOOD_SCAN
+    search._f_lo, search._f_hi = 7_000_000, 7_200_000
+    search._update_point_spacing()
+    detections = iter([(7_100_000.0, True), (None, False)])
+    monkeypatch.setattr(
+        vna_scan_peter, "_detect_tracked", lambda *args, **kwargs: next(detections)
+    )
+    monkeypatch.setattr(vna_scan_peter, "_estimate_bint", lambda *_: 200_000.0)
+
+    result = scan(search)
+
+    assert result.state_after == ScanState.INITIAL_SCAN
+    assert result.f_res is None
+
+
 @pytest.mark.parametrize("second_peak", [0.01, 0.019])
 def test_detection_uses_strongest_peak_even_with_competing_peaks(
     monkeypatch, second_peak: float

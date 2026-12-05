@@ -145,11 +145,12 @@ def test_good_scan_displays_corrected_circle_and_swr_model(monkeypatch, center, 
     assert marker.get_xdata() == pytest.approx([7.1, 7.1])
     assert min(model.get_ydata()) == pytest.approx((1 + 0.05) / (1 - 0.05), abs=1e-4)
     assert swr.get_xlim() == pytest.approx((0.1, 100))
-    gamma_res = complex(np.interp(7_100_000, grid, corrected))
-    resistance = (50 * (1 + gamma_res) / (1 - gamma_res)).real
+    gamma_res = center - 0.45 * center / abs(center)
+    resistance = abs(50 * (1 + gamma_res) / (1 - gamma_res))
     assert resistance_bar.get_xlim() == pytest.approx((40, 60))
     assert resistance_bar.patches[0].get_width() == pytest.approx(resistance - 50)
     assert resistance_bar.patches[0].get_facecolor() == to_rgba("#ff9900")
+    assert resistance_bar.get_title() == f"|Z| {resistance:.1f} Ohm"
     assert tuning_bar.get_xlim() == pytest.approx((target - 100_000, target + 100_000))
     assert tuning_bar.patches[0].get_width() == pytest.approx(7_100_000 - target)
     assert tuning_bar.patches[0].get_facecolor() == to_rgba("#4477cc")
@@ -206,6 +207,32 @@ def test_invalid_resonance_fit_is_reported() -> None:
     )
     with pytest.raises(ValueError, match="valid resonance circle"):
         smith_chart_svg(resonance=result)
+
+
+def test_impedance_bar_shows_magnitude_of_complex_impedance(monkeypatch) -> None:
+    figure = Figure(figsize=(10.2, 5.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    monkeypatch.setattr(
+        smith_chart, "_compute_fres_bint", lambda *_: (7_100_000.0, 100_000.0)
+    )
+    grid = np.linspace(7_000_000, 7_200_000, 11)
+    gamma_res = 0.25 + 0.35j
+    gamma = gamma_res + 0.1 * (np.exp(1j * np.linspace(-1, 1, 11)) - 1)
+    result = ScanResult(
+        ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
+        SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid, gamma, 7_100_000, 0.0, 100_000, True,
+    )
+
+    smith_chart_svg(resonance=result)
+
+    center = gamma_res - 0.1
+    model_gamma = center - 0.1 * center / abs(center)
+    impedance = 50 * (1 + model_gamma) / (1 - model_gamma)
+    bar = figure.axes[2]
+    assert impedance.imag != 0
+    assert bar.get_title() == f"|Z| {abs(impedance):.1f} Ohm"
+    assert bar.patches[0].get_width() == pytest.approx(abs(impedance) - 50)
 
 
 def test_swr_long_frequency_labels_align_with_axis_edges(monkeypatch) -> None:

@@ -349,7 +349,7 @@ def smith_chart_svg(
         width_inches, height_inches = fig.get_size_inches()
         gap = 0.16
         bar_width = (bounds.width - gap) / 2
-        resistance_ax = fig.add_axes(
+        impedance_ax = fig.add_axes(
             (
                 bounds.x0 / width_inches,
                 0.44 / height_inches,
@@ -365,32 +365,34 @@ def smith_chart_svg(
                 0.4 / height_inches,
             )
         )
-        resistance_ax.set_gid("resonance-resistance-bar")
+        impedance_ax.set_gid("resonance-resistance-bar")
         tuning_ax.set_gid("resonance-tuning-bar")
 
-        gamma_res = complex(np.interp(f_res, grid, corrected))
-        resistance = (
-            (50 * (1 + gamma_res) / (1 - gamma_res)).real
+        gamma_res = center + radius * np.exp(1j * theta_res)
+        impedance_magnitude = (
+            abs(50 * (1 + gamma_res) / (1 - gamma_res))
             if gamma_res != 1
             else math.inf
         )
-        if math.isfinite(resistance):
-            resistance_ax.barh(0, resistance - 50, left=50, height=0.8, color="#ff9900")
-            resistance_ax.axvline(50, color=constants.COLOR_BLACK, linewidth=1)
-            resistance_ax.set_xlim(40, 60)
-            resistance_ax.set_ylim(-0.5, 0.5)
-            resistance_ax.set_yticks([])
-            resistance_ax.set_xticks([40, 50, 60], ["40", "50", "60"])
-            resistance_ax.set_title(f"{resistance:.1f} Ohm", fontsize=18)
+        if math.isfinite(impedance_magnitude):
+            impedance_ax.barh(
+                0, impedance_magnitude - 50, left=50, height=0.8, color="#ff9900"
+            )
+            impedance_ax.axvline(50, color=constants.COLOR_BLACK, linewidth=1)
+            impedance_ax.set_xlim(40, 60)
+            impedance_ax.set_ylim(-0.5, 0.5)
+            impedance_ax.set_yticks([])
+            impedance_ax.set_xticks([40, 50, 60], ["40", "50", "60"])
+            impedance_ax.set_title(f"|Z| {impedance_magnitude:.1f} Ohm", fontsize=18)
         else:
-            resistance_ax.axis("off")
-            resistance_ax.text(
+            impedance_ax.axis("off")
+            impedance_ax.text(
                 0.5,
                 0.5,
-                "R_res unavailable",
+                "|Z| unavailable",
                 ha="center",
                 va="center",
-                transform=resistance_ax.transAxes,
+                transform=impedance_ax.transAxes,
                 fontsize=18,
             )
         tuning_ax.barh(
@@ -416,7 +418,7 @@ def smith_chart_svg(
             f"{(f_res - target_frequency_hz) / 1e6:+.6f} MHz",
             fontsize=18,
         )
-        for bar_ax in (resistance_ax, tuning_ax):
+        for bar_ax in (impedance_ax, tuning_ax):
             bar_ax.tick_params(axis="x", labelsize=18)
             labels = bar_ax.get_xticklabels()
             if labels:

@@ -1,6 +1,7 @@
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -40,10 +41,44 @@ def test_main_replaces_previous_plots_without_timestamp(
     assert test_recordings.main() == 1
     result = output / "001_flat"
     assert result.is_dir()
+    note = (result / "failed_note.md").read_text(encoding="utf-8")
+    assert str(path) in note
+    assert "resonance not found or lost" in note
+    assert "initial_scan → initial_scan" in note
     (result / "obsolete.svg").write_text("old")
     assert test_recordings.main() == 1
     assert not (result / "obsolete.svg").exists()
     assert list(output.iterdir()) == [result]
+
+
+@pytest.mark.parametrize(
+    ("state", "frequency", "expected_reason"),
+    [
+        (ScanState.ZOOM_SCAN, None, "step limit reached"),
+        (ScanState.GOOD_SCAN, None, "resonance frequency missing"),
+        (ScanState.GOOD_SCAN, 7_100_000, None),
+    ],
+)
+def test_main_records_failure_reason_only_for_unsuccessful_search(
+    tmp_path: Path, monkeypatch, state, frequency, expected_reason
+) -> None:
+    path = tmp_path / "recording.s1p"
+    path.touch()
+    result = SimpleNamespace(
+        state_before=ScanState.ZOOM_SCAN, state_after=state, f_res=frequency
+    )
+    monkeypatch.setattr(test_recordings, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["test_recordings", str(path)])
+    monkeypatch.setattr(test_recordings, "scan_recording", lambda path, output_dir: [result])
+    assert test_recordings.main() == (0 if expected_reason is None else 1)
+    note = tmp_path / "test_data_output" / "001_recording" / "failed_note.md"
+    if expected_reason is None:
+        assert not note.exists()
+    else:
+        text = note.read_text(encoding="utf-8")
+        assert expected_reason in text
+        assert str(path) in text
+        assert state.value in text
 
 
 def test_main_does_not_delete_input_in_output_directory(

@@ -250,30 +250,18 @@ def _fit_circle(gamma: np.ndarray) -> tuple[complex, float]:
 
 def _compute_fres_bint(freqs_hz: np.ndarray, gamma: np.ndarray) -> tuple[float, float]:
     center, _ = _fit_circle(gamma)
-    i_res = int(np.argmin(np.abs(gamma)))
     theta_res_geom = float(np.angle(-center))
     raw_theta = np.angle(gamma - center)
     delta = np.unwrap(raw_theta - theta_res_geom)
-
-    a = max(0, i_res - 1)
-    b = min(len(freqs_hz) - 1, i_res + 1)
-    xa, xb = float(np.tan(delta[a] / 2)), float(np.tan(delta[b] / 2))
-    denom = xb - xa
-    if abs(denom) > 1e-12 and a != b:
-        f_res = float((freqs_hz[a] * xb - freqs_hz[b] * xa) / denom)
-        bint_2pt = 2.0 * abs(float((freqs_hz[b] - freqs_hz[a]) / denom))
-    else:
-        f_res = float(freqs_hz[i_res])
-        bint_2pt = float("nan")
 
     x = np.tan(delta / 2)
     w = 1.0 / (1.0 + x ** 2)
     sw = np.sqrt(w)
     A = np.column_stack([sw, sw * x])
-    coeffs, _, _, _ = np.linalg.lstsq(A, sw * freqs_hz, rcond=None)
-    bint_wls = 2.0 * abs(float(coeffs[1]))
-    bint = bint_wls if bint_wls > 0 else bint_2pt
-    return f_res, bint
+    coeffs, _, rank, _ = np.linalg.lstsq(A, sw * freqs_hz, rcond=None)
+    if rank < 2:
+        raise ValueError("Cannot fit resonance frequency from circle")
+    return float(coeffs[0]), 2.0 * abs(float(coeffs[1]))
 
 
 def _resolved_circle(
@@ -333,20 +321,12 @@ def _detect_tracked(
     grid: np.ndarray, gamma_grid: np.ndarray, tau_s: float | None,
     *, prefer_fit: bool = False,
 ) -> tuple[float | None, bool]:
-    detected = _detect(grid, gamma_grid)
-    circle_ok = _circle_feasible(gamma_grid)
     fitted = _resolved_circle(grid, gamma_grid, tau_s)
     if fitted is not None:
-        fitted_f, _ = fitted
-        if (
-            prefer_fit
-            or detected is None
-            or not circle_ok
-            or abs(fitted_f - detected) > 2 * _grid_spacing_at(grid, fitted_f)
-        ):
-            detected = fitted_f
-        circle_ok = True
-    return detected, circle_ok
+        return fitted[0], True
+    if prefer_fit:
+        return None, False
+    return _detect(grid, gamma_grid), False
 
 
 def _estimate_bint(
@@ -543,6 +523,9 @@ class ResonanceScanner:
             f_res, circle_ok = _detect_tracked(
                 grid, gamma, self._tau_best, prefer_fit=True
             )
+            if not circle_ok or f_res is None:
+                self._state = ScanState.INITIAL_SCAN
+                self._reset()
             bint_est = (
                 _estimate_bint(grid, gamma, self._tau_best)
                 if f_res is not None and self._tau_best is not None

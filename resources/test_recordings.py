@@ -146,10 +146,23 @@ def main() -> int:
         if result.state_after == ScanState.GOOD_SCAN and result.f_res is not None:
             found += 1
             print(f"{path.name}: GOOD_SCAN, {result.f_res / 1e6:.6f} MHz ({len(results)} steps)")
-        elif result.state_after == ScanState.INITIAL_SCAN:
-            print(f"{path.name}: resonance not found or lost ({len(results)} steps)")
         else:
-            print(f"{path.name}: step limit reached ({len(results)} steps)")
+            if result.state_after == ScanState.INITIAL_SCAN:
+                reason = "resonance not found or lost"
+            elif result.state_after == ScanState.GOOD_SCAN:
+                reason = "resonance frequency missing"
+            else:
+                reason = "step limit reached"
+            print(f"{path.name}: {reason} ({len(results)} steps)")
+            if output_dir is not None:
+                (output_dir / "failed_note.md").write_text(
+                    f"# Resonance search failed\n\n"
+                    f"- Input: {path.resolve()}\n"
+                    f"- Reason: {reason}\n"
+                    f"- Steps: {len(results)}\n"
+                    f"- Last scan: {result.state_before.value} → {result.state_after.value}\n",
+                    encoding="utf-8",
+                )
     print(f"Resonance found: {found}/{len(files)}")
     return 0 if found == len(files) else 1
 
