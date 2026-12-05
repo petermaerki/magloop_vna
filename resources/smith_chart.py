@@ -9,6 +9,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Polygon
 from matplotlib.ticker import FuncFormatter
+from matplotlib.transforms import ScaledTranslation
 from resources import constants
 from resources.calibration_sweep import CalibrationMeasurement
 from resources.default import TARGET_RESONANCE_MHZ
@@ -286,6 +287,21 @@ def smith_chart_svg(
         line.set_gid(f"calibration-{name}-swr")
     if resonance is not None:
         frequency_ranges.append(grid)
+        bandwidth_khz = f"{bint / 1e3:.1f}".removesuffix(".0")
+        bandwidth_fontsize = 18
+        bandwidth_label = swr_ax.text(
+            0.98,
+            0.02,
+            "$B_{\\mathrm{int}}$\n" + f"{bandwidth_khz} kHz",
+            transform=swr_ax.transAxes
+            + ScaledTranslation(0, -bandwidth_fontsize / (3 * 72), fig.dpi_scale_trans),
+            ha="right",
+            multialignment="right",
+            va="bottom",
+            fontsize=bandwidth_fontsize,
+            zorder=6,
+        )
+        bandwidth_label.set_gid("resonance-bandwidth")
         magnitude = np.clip(np.abs(corrected), 0, 1 - 1e-12)
         measured_swr = np.clip((1 + magnitude) / (1 - magnitude), 1, 6)
         model_magnitude = np.clip(np.abs(model), 0, 1 - 1e-12)
@@ -383,7 +399,7 @@ def smith_chart_svg(
             impedance_ax.set_ylim(-0.5, 0.5)
             impedance_ax.set_yticks([])
             impedance_ax.set_xticks([40, 50, 60], ["40", "50", "60"])
-            impedance_ax.set_title(f"|Z| {impedance_magnitude:.1f} Ohm", fontsize=18)
+            impedance_ax.set_title(f"|Z| = {impedance_magnitude:.1f} Ω", fontsize=18)
         else:
             impedance_ax.axis("off")
             impedance_ax.text(
@@ -409,15 +425,13 @@ def smith_chart_svg(
         tuning_ax.set_xticks(
             [low, target_frequency_hz, high],
             [
-                f"{low / 1e6:.6f}",
+                r"−0.5 $B_{\mathrm{int}}$",
                 f"{target_frequency_hz / 1e6:.6f}",
-                f"{high / 1e6:.6f}",
+                r"+0.5 $B_{\mathrm{int}}$",
             ],
         )
-        tuning_ax.set_title(
-            f"{(f_res - target_frequency_hz) / 1e6:+.6f} MHz",
-            fontsize=18,
-        )
+        frequency_difference = f"{(f_res - target_frequency_hz) / 1e6:+.6f}"
+        tuning_ax.set_title(f"Δf = {frequency_difference.replace('-', '−')} MHz", fontsize=18)
         for bar_ax in (impedance_ax, tuning_ax):
             bar_ax.tick_params(axis="x", labelsize=18)
             labels = bar_ax.get_xticklabels()
@@ -430,7 +444,9 @@ def smith_chart_svg(
             label.get_window_extent(renderer) for label in tuning_ax.get_xticklabels()
         ]
         if left.x1 > middle.x0 or middle.x1 > right.x0:
-            tuning_ax.xaxis.get_major_ticks()[1].set_pad(25)
+            tick = tuning_ax.xaxis.get_major_ticks()[1]
+            gap_pixels = max(0, middle.y1 - min(left.y0, right.y0) + 2)
+            tick.set_pad(tick.get_pad() + gap_pixels * 72 / fig.dpi)
     svg_buffer = BytesIO()
     fig.savefig(svg_buffer, format="svg", bbox_inches="tight", pad_inches=0.02)
     return svg_buffer.getvalue().decode("utf-8")

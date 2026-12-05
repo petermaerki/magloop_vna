@@ -83,9 +83,16 @@ def test_swr_frequency_limits_include_full_calibration_scan(
 
 
 @pytest.mark.parametrize(
-    ("center", "target"), [(0.5 + 0j, 7_120_000), (0.3 + 0.4j, 14_100_000)]
+    ("center", "target", "frequency_title"),
+    [
+        (0.5 + 0j, 7_120_000, "Δf = −0.020000 MHz"),
+        (0.3 + 0.4j, 14_100_000, "Δf = −7.000000 MHz"),
+        (0.5 + 0j, 7_080_000, "Δf = +0.020000 MHz"),
+    ],
 )
-def test_good_scan_displays_corrected_circle_and_swr_model(monkeypatch, center, target) -> None:
+def test_good_scan_displays_corrected_circle_and_swr_model(
+    monkeypatch, center, target, frequency_title
+) -> None:
     figure = Figure(figsize=(10.2, 5.6))
     monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
     grid = np.linspace(7_000_000, 7_200_000, 13)
@@ -117,6 +124,7 @@ def test_good_scan_displays_corrected_circle_and_swr_model(monkeypatch, center, 
     arrowhead = next(patch for patch in smith.patches if patch.get_gid() == "resonance-arrowhead")
     model = next(line for line in swr.lines if line.get_gid() == "resonance-swr")
     marker = next(line for line in swr.lines if line.get_gid() == "resonance-frequency")
+    bandwidth_label = next(text for text in swr.texts if text.get_gid() == "resonance-bandwidth")
     points = next(item for item in smith.collections if item.get_gid() == "live-s11")
     swr_points = next(item for item in swr.collections if item.get_gid() == "live-swr")
     np.testing.assert_allclose(
@@ -150,22 +158,38 @@ def test_good_scan_displays_corrected_circle_and_swr_model(monkeypatch, center, 
     assert resistance_bar.get_xlim() == pytest.approx((40, 60))
     assert resistance_bar.patches[0].get_width() == pytest.approx(resistance - 50)
     assert resistance_bar.patches[0].get_facecolor() == to_rgba("#ff9900")
-    assert resistance_bar.get_title() == f"|Z| {resistance:.1f} Ohm"
+    assert resistance_bar.get_title() == f"|Z| = {resistance:.1f} Ω"
     assert tuning_bar.get_xlim() == pytest.approx((target - 100_000, target + 100_000))
     assert tuning_bar.patches[0].get_width() == pytest.approx(7_100_000 - target)
     assert tuning_bar.patches[0].get_facecolor() == to_rgba("#4477cc")
     assert tuning_bar.get_xticks() == pytest.approx((target - 100_000, target, target + 100_000))
     assert [label.get_text() for label in tuning_bar.get_xticklabels()] == [
-        f"{(target - 100_000) / 1e6:.6f}",
+        r"−0.5 $B_{\mathrm{int}}$",
         f"{target / 1e6:.6f}",
-        f"{(target + 100_000) / 1e6:.6f}",
+        r"+0.5 $B_{\mathrm{int}}$",
     ]
-    assert tuning_bar.get_title() == f"f_res - f_set: {(7_100_000 - target) / 1e6:+.6f} MHz"
+    assert bandwidth_label.get_text() == "$B_{\\mathrm{int}}$\n200 kHz"
+    assert bandwidth_label.get_horizontalalignment() == "right"
+    assert bandwidth_label.get_bbox_patch() is None
+    assert tuning_bar.get_title() == frequency_title
     for bar in (resistance_bar, tuning_bar):
         assert bar.title.get_fontsize() == 18
         assert all(label.get_fontsize() == 18 for label in bar.get_xticklabels())
     canvas = FigureCanvasAgg(figure)
     canvas.draw()
+    bandwidth_bounds = bandwidth_label.get_window_extent(canvas.get_renderer())
+    single_line = swr.text(0, 0, r"$B_{\mathrm{int}}$ = 200 kHz", fontsize=18)
+    assert bandwidth_bounds.width < single_line.get_window_extent(canvas.get_renderer()).width
+    single_line.remove()
+    swr_bounds = swr.get_window_extent(canvas.get_renderer())
+    assert swr_bounds.contains(bandwidth_bounds.x1, bandwidth_bounds.y1)
+    original_position = swr.transAxes.transform((0.98, 0.02))
+    actual_position = bandwidth_label.get_transform().transform(bandwidth_label.get_position())
+    assert actual_position[0] == pytest.approx(original_position[0])
+    assert original_position[1] - actual_position[1] == pytest.approx(18 / 3 * figure.dpi / 72)
+    assert not resistance_bar.title.get_window_extent(canvas.get_renderer()).overlaps(
+        tuning_bar.title.get_window_extent(canvas.get_renderer())
+    )
     ticks = [label.get_window_extent(canvas.get_renderer()) for label in tuning_bar.get_xticklabels()]
     assert not ticks[0].overlaps(ticks[1])
     assert not ticks[1].overlaps(ticks[2])
@@ -196,6 +220,11 @@ def test_good_scan_displays_corrected_circle_and_swr_model(monkeypatch, center, 
     assert 'id="resonance-swr"' in svg
     assert 'id="resonance-resistance-bar"' in svg
     assert 'id="resonance-tuning-bar"' in svg
+    assert frequency_title in svg
+    assert resistance_bar.get_title() in svg
+    assert r"−0.5 $B_{\mathrm{int}}$" in svg
+    assert r"+0.5 $B_{\mathrm{int}}$" in svg
+    assert 'id="resonance-bandwidth"' in svg
 
 
 def test_invalid_resonance_fit_is_reported() -> None:
@@ -231,7 +260,7 @@ def test_impedance_bar_shows_magnitude_of_complex_impedance(monkeypatch) -> None
     impedance = 50 * (1 + model_gamma) / (1 - model_gamma)
     bar = figure.axes[2]
     assert impedance.imag != 0
-    assert bar.get_title() == f"|Z| {abs(impedance):.1f} Ohm"
+    assert bar.get_title() == f"|Z| = {abs(impedance):.1f} Ω"
     assert bar.patches[0].get_width() == pytest.approx(abs(impedance) - 50)
 
 
