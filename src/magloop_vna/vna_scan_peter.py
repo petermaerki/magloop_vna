@@ -65,7 +65,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import find_peaks
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +91,6 @@ GOOD_PTS: int = 12 # 30 Gerade zahl ist gut dann hat es ein Punkt bei der Resona
 debug_save_search_svg: bool = False
 MIN_STEP_RATIO: float = 1.0001
 
-_PHASE_STEP_THRESHOLD: float = 0.05
 _CIRCLE_MIN_PTS: int = 4
 
 _ARC_DEG: float = 270.0
@@ -222,26 +220,12 @@ def _detect(grid: np.ndarray, gamma_grid: np.ndarray) -> float | None:
     if len(grid) < 4:
         return None
     phase_det = _detrended_phase(grid, gamma_grid)
-    ps = np.abs(np.diff(phase_det))
-    if ps.max() < _PHASE_STEP_THRESHOLD:
+    steps = np.abs(np.diff(phase_det))
+    phase_scale = max(1.0, float(np.max(np.abs(np.unwrap(np.angle(gamma_grid))))))
+    if steps.max() <= 32 * np.finfo(float).eps * phase_scale:
         return None
-    i = int(np.argmax(ps))
-    p0, p1 = phase_det[i], phase_det[i + 1]
-    t = (0.5 * (p0 + p1) - p0) / (p1 - p0) if p1 != p0 else 0.5
-    return float(grid[i] + t * (grid[i + 1] - grid[i]))
-
-
-def _detect_initial(grid: np.ndarray, gamma_grid: np.ndarray) -> float | None:
-    detected = _detect(grid, gamma_grid)
-    if detected is None:
-        return None
-    peaks, properties = find_peaks(-np.abs(gamma_grid), prominence=0.01)
-    if len(peaks):
-        i = int(peaks[np.argmax(properties["prominences"])])
-        steps = np.abs(np.diff(_detrended_phase(grid, gamma_grid)))
-        if max(steps[i - 1], steps[i]) >= 0.25 * np.max(steps):
-            return float(grid[i])
-    return detected
+    i = int(np.argmax(steps))
+    return float((grid[i] + grid[i + 1]) / 2)
 
 
 def _circle_feasible(gamma_grid: np.ndarray) -> bool:
@@ -447,7 +431,7 @@ class ResonanceScanner:
         self._reset()
         cfg, grid, gamma = self._measure()
         self._tau_best = _estimate_tau_linear(grid, gamma)
-        f_res = _detect_initial(grid, gamma)
+        f_res = _detect(grid, gamma)
 
         state_before = ScanState.INITIAL_SCAN
         if f_res is not None:

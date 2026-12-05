@@ -12,7 +12,7 @@ _HERE = Path(__file__).resolve().parent
 # repo root is three levels up: vna_resonance/ → NanoVNASaver/ → src/ → repo/
 _REPO_ROOT = _HERE.parent.parent.parent
 
-RAW_DATA_DIR = _REPO_ROOT / "raw_test_data"
+RAW_DATA_DIR = _HERE.parent.parent / "test_data_raw"
 # SVG test output – separate from the Python test suite under tests/
 TESTS_DIR = _REPO_ROOT / "vna_resonance_output"
 DEBUG_SEARCH_DIR = _REPO_ROOT / "debug_search_output"
@@ -139,9 +139,9 @@ def parse_s1p(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 def interpolate_gamma(filename: str | Path, freq_hz: float) -> complex:
-    """Return the reflection coefficient γ at *freq_hz* Hz from a raw_test_data file.
+    """Return the reflection coefficient γ at *freq_hz* Hz from a test_data_raw file.
 
-    The file is looked up in *raw_test_data/* when *filename* is given as a bare
+    The file is looked up in *test_data_raw/* when *filename* is given as a bare
     name or relative path.  Values are linearly interpolated between the two
     adjacent measured frequencies.
 

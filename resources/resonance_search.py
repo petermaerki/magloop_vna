@@ -46,7 +46,6 @@ class ResonanceSearch(scanner.ResonanceScanner):
             "GOOD_PTS_MAX",
             "GOOD_PTS",
             "MIN_STEP_RATIO",
-            "_PHASE_STEP_THRESHOLD",
             "_CIRCLE_MIN_PTS",
             "_ARC_TAN",
             "_BINT_SAFETY",

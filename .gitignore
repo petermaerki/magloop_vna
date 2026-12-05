@@ -8,3 +8,5 @@ magloop_vna.egg-info/*
 uv.lock
 **/*_gitignore*
 src/magloop_vna/dataclasses_SAA2/
+vna_resonance_output/
+test_data_output/

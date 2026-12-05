@@ -7,6 +7,7 @@ from resources.calibration_sweep import CalibrationMeasurement
 from resources.resonance_search import ResonanceSearch
 from resources.sol_calibration import calculate_sol
 
+from magloop_vna import vna_scan_peter
 from magloop_vna.vna_scan_peter import ScanState, _detrended_phase
 
 
@@ -157,3 +158,27 @@ def test_detrended_phase_is_stable_for_narrow_high_frequency_sweeps() -> None:
 def test_detrended_phase_rejects_zero_width_frequency_range() -> None:
     with pytest.raises(ValueError, match="increasing frequency range"):
         _detrended_phase(np.ones(6), np.ones(6, dtype=complex))
+
+
+@pytest.mark.parametrize("second_peak", [0.01, 0.019])
+def test_detection_uses_strongest_peak_even_with_competing_peaks(
+    monkeypatch, second_peak: float
+) -> None:
+    steps = np.array([
+        0.0002, 0.0003, 0.0001, 0.0002, 0.0003, 0.002, 0.012, 0.02,
+        0.015, 0.011, 0.002, 0.0001, 0.0002, 0.0001, 0.0003,
+        second_peak, 0.0002, 0.0001, 0.0003, 0.0002,
+    ])
+    phase = np.r_[0, np.cumsum(steps)]
+    monkeypatch.setattr(vna_scan_peter, "_detrended_phase", lambda *_: phase)
+    grid = np.arange(len(phase), dtype=float)
+    assert vna_scan_peter._detect(grid, np.ones(len(grid), complex)) == 7.5
+
+
+def test_detection_accepts_peak_at_edge_and_rejects_flat_signal(monkeypatch) -> None:
+    grid = np.arange(81, dtype=float)
+    phase = np.r_[0, np.cumsum(np.r_[0.02, np.full(79, 0.0002)])]
+    monkeypatch.setattr(vna_scan_peter, "_detrended_phase", lambda *_: phase)
+    assert vna_scan_peter._detect(grid, np.ones(len(grid), complex)) == 0.5
+    monkeypatch.undo()
+    assert vna_scan_peter._detect(grid, np.full(len(grid), 0.5 + 0j)) is None

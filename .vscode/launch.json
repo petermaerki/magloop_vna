@@ -11,6 +11,15 @@
             "module": "magloop_vna.main",
             "args": [],
             "justMyCode": false
+        },
+        {
+            "name": "Resonanz: Messdateien testen",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "resources.test_recordings",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
         }
     ]
 }

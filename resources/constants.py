@@ -18,7 +18,6 @@ GOOD_PTS: int = 11  # 30 Gerade zahl ist gut dann hat es ein Punkt bei der Reson
 DEBUG_SAVE_SEARCH_SVG: bool = False
 MIN_STEP_RATIO: float = 1.0001
 
-_PHASE_STEP_THRESHOLD: float = 0.05
 _CIRCLE_MIN_PTS: int = 4
 
 _ARC_DEG: float = 270.0
