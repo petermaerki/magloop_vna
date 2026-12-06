@@ -89,6 +89,67 @@ def test_bar_help_tracks_visible_bars_and_hides_when_missing(ui) -> None:
     assert element("tuning_bar_help").hidden
 
 
+@pytest.mark.parametrize(
+    ("delta", "expected"), [(-2, -1), (-1, -1), (-0.5, -0.5), (0, 0),
+                            (0.5, 0.5), (1, 1), (2, 1)]
+)
+def test_good_scan_beep_follows_intrinsic_bandwidth(ui, delta, expected) -> None:
+    module, element = ui
+    beep = MagicMock()
+    module.window.resonanceBeep = beep
+    module.target_resonance_mhz = 10
+    element("resonance_beep").checked = True
+    result = SimpleNamespace(
+        state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
+        f_res=10_000_000 + delta * 20_000, bint_est=20_000,
+        circle_ok=True, tau_s=0,
+    )
+
+    module.publish_resonance_result(result)
+
+    beep.play.assert_called_once_with(expected)
+
+
+def test_beep_only_plays_for_enabled_successful_good_scans(ui) -> None:
+    module, element = ui
+    beep = MagicMock()
+    module.window.resonanceBeep = beep
+    result = SimpleNamespace(
+        state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
+        f_res=10_000_000, bint_est=20_000, circle_ok=True, tau_s=0,
+    )
+    module.publish_resonance_result(result)
+    element("resonance_beep").checked = True
+    result.state_before = ScanState.ZOOM_SCAN
+    module.publish_resonance_result(result)
+    result.state_before = ScanState.GOOD_SCAN
+    result.state_after = ScanState.INITIAL_SCAN
+    module.publish_resonance_result(result)
+    beep.play.assert_not_called()
+
+
+@pytest.mark.parametrize(("frequency", "bandwidth"), [
+    (None, 20_000), (float("nan"), 20_000), (10_000_000, None),
+    (10_000_000, 0), (10_000_000, float("inf")),
+])
+def test_good_scan_beep_reports_missing_frequency_or_bandwidth(
+    ui, frequency, bandwidth
+) -> None:
+    module, element = ui
+    beep = MagicMock()
+    module.window.resonanceBeep = beep
+    element("resonance_beep").checked = True
+    result = SimpleNamespace(
+        state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
+        f_res=frequency, bint_est=bandwidth, circle_ok=True, tau_s=0,
+    )
+
+    module.publish_resonance_result(result)
+
+    beep.play.assert_not_called()
+    assert "Beep unavailable" in element("resonance_beep_status").innerText
+
+
 def test_demo_uses_recorded_data_without_changing_real_calibration(
     ui, monkeypatch
 ) -> None:

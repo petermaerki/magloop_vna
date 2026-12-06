@@ -1,4 +1,5 @@
 import asyncio
+import math
 import random
 from collections import deque
 from collections.abc import Sequence
@@ -1290,6 +1291,34 @@ def record_scan_result(entry: dict[str, Any], result: ScanResult) -> None:
     ]
 
 
+def play_resonance_beep(scan_result: ScanResult) -> None:
+    if (
+        not document.getElementById("resonance_beep").checked
+        or scan_result.state_before != ScanState.GOOD_SCAN
+        or scan_result.state_after != ScanState.GOOD_SCAN
+    ):
+        return
+    frequency = scan_result.f_res
+    bandwidth = scan_result.bint_est
+    status = document.getElementById("resonance_beep_status")
+    if (
+        frequency is None
+        or not math.isfinite(frequency)
+        or bandwidth is None
+        or not math.isfinite(bandwidth)
+        or bandwidth <= 0
+    ):
+        status.innerText = "Beep unavailable: resonance frequency or Bint missing."
+        return
+    beep = getattr(window, "resonanceBeep", None)
+    if beep is None:
+        status.innerText = "Beep unavailable: audio module not loaded."
+        return
+    status.innerText = ""
+    delta = (frequency - target_resonance_mhz * 1e6) / bandwidth
+    beep.play(max(-1, min(1, delta)))
+
+
 def publish_resonance_result(scan_result: ScanResult) -> None:
     global latest_resonance
     latest_resonance = (
@@ -1303,6 +1332,7 @@ def publish_resonance_result(scan_result: ScanResult) -> None:
         set_resonance_measurements(scan_result.f_res, scan_result.bint_est)
     else:
         set_resonance_measurements(None)
+    play_resonance_beep(scan_result)
     frequency = (
         f" Resonance: {scan_result.f_res / 1e6:.6f} MHz."
         if scan_result.f_res is not None
