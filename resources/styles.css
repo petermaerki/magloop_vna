@@ -33,6 +33,11 @@ dialog#loading {
     cursor: not-allowed;
 }
 
+#fine_scan_start:disabled {
+    background-color: #94a3b8;
+    cursor: not-allowed;
+}
+
 #prototype_vna:disabled + span,
 #prototype_demo:disabled + span,
 #prototype_short:disabled + span,

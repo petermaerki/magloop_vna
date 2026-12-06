@@ -6,7 +6,7 @@
     <label id="prototype_vna_show_label" hidden><input id="prototype_vna_show" type="checkbox"> info</label>
     <div id="prototype_vna_info" class="mt-1 max-w-xs" hidden><span id="serial_device_info" aria-live="polite"></span></div>
     <button id="download_vna_info" type="button" class="mt-1 rounded border px-2 py-0" hidden disabled>Download info</button>
-    <button id="fine_scan_open" type="button" class="mt-1 rounded border px-2 py-0">Download .s1p</button>
+    <button id="fine_scan_open" type="button" class="mt-1 rounded border px-2 py-0" hidden>Download .s1p</button>
     <div id="vna_info_status" class="mt-1 max-w-xs text-sm" role="status"></div>
   </fieldset>
   <fieldset id="calibration_controls" disabled class="min-w-0 max-w-full rounded border border-gray-300 bg-white px-3 py-1">
@@ -70,9 +70,10 @@
   </form>
 </dialog>
 <dialog id="fine_scan_dialog" aria-labelledby="fine_scan_title">
-  <h2 id="fine_scan_title" class="font-semibold">Download fine resolution .s1p for Peter</h2>
-  <p class="mt-2 text-sm">The scan will take about 2 minutes. Actual duration depends on the VNA.</p>
-  <p class="mt-1 text-sm">0.5–60 MHz, 230 segments of 101 points; SOL calibration required.</p>
+  <h2 id="fine_scan_title" class="font-semibold">Download fine resolution overview scan .s1p</h2>
+  <p class="mt-2 text-sm">The scan will take about 3 minutes. Actual duration depends on the VNA.</p>
+  <p class="mt-1 text-sm">1.3–60 MHz, 200 segments of 101 points; SOL calibration required.</p>
+  <p class="mt-1 text-sm">Frequency spacing increases approximately with f²; points within each segment are linearly spaced.</p>
   <label class="mt-2 block text-sm">Filename
     <input id="fine_scan_filename" type="text" size="42" class="max-w-full rounded border px-2">
   </label>

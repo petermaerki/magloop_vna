@@ -262,6 +262,13 @@ def smith_chart_svg(
             ha="center", va="top", fontsize=18, zorder=3,
         )
         label.set_gid("park-swr-label")
+        note = ax.annotate(
+            "avoid VNA interference\nwhile receiving",
+            xy=(0, -PARK_MAX_REFLECTION - 0.03), xytext=(0, -22),
+            textcoords="offset points", ha="center", va="top", fontsize=12, zorder=3,
+            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.85, "pad": 1},
+        )
+        note.set_gid("park-swr-note")
     for name, measurement in (calibrations or {}).items():
         values = measurement.s11_raw
         (line,) = ax.plot(

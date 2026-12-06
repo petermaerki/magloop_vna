@@ -302,6 +302,7 @@ def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
     search.state.value = "initial_scan"
     search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
     search.process.return_value = SimpleNamespace(
+        state_before=state,
         state_after=state,
         f_res=frequency_hz,
         bint_est=bandwidth_hz,
@@ -370,6 +371,7 @@ def test_search_continues_when_text_is_edited_mid_scan(
     search.state.value = "initial_scan"
     search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
     search.process.return_value = SimpleNamespace(
+        state_before=ScanState.GOOD_SCAN,
         state_after=ScanState.GOOD_SCAN,
         f_res=14_123_456,
         bint_est=12_345,
@@ -432,6 +434,7 @@ def test_search_passes_only_good_circle_to_chart(
     )
     module.update_sol_calibration()
     result = SimpleNamespace(
+        state_before=ScanState.ZOOM_SCAN,
         state_after=state,
         f_res=2_000_000.0,
         bint_est=10_000.0,
@@ -546,6 +549,7 @@ def test_checkbox_restarts_initial_search(ui, monkeypatch, resume_before_stop) -
     new_search.state = ScanState.INITIAL_SCAN
     new_search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
     new_search.process.return_value = SimpleNamespace(
+        state_before=ScanState.ZOOM_SCAN,
         state_after=SimpleNamespace(value="zoom_scan"), f_res=2_000_000.0,
         bint_est=None, gamma=np.array([0.25 + 0j] * 2),
     )

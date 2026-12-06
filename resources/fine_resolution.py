@@ -2,27 +2,15 @@
 
 from collections.abc import Callable
 
-from resources.calibration_sweep import (
-    CalibrationMeasurement,
-    SweepSegment,
-    logarithmic_segments,
-)
+from resources.calibration_sweep import CalibrationMeasurement
+from resources.overview_scan_s1p import F_START_HZ, F_STOP_HZ, overview_grid
 from resources.sol_calibration import SolCalibration, apply_sol
 
 from magloop_vna.vna import VnaDevice
 
-START_HZ = 500_000
-STOP_HZ = 60_000_000
-SEGMENTS = 230
-POINTS_PER_SEGMENT = 101
-
 
 class FineScanCancelled(Exception):
     """The user cancelled the fine-resolution scan."""
-
-
-def fine_grid() -> tuple[SweepSegment, ...]:
-    return logarithmic_segments(START_HZ, STOP_HZ, SEGMENTS, POINTS_PER_SEGMENT)
 
 
 def s1p_filename(value: str) -> str:
@@ -41,8 +29,8 @@ def s1p_filename(value: str) -> str:
 
 def validate_fine_calibration(calibration: SolCalibration) -> None:
     frequencies = calibration.frequencies_hz
-    if not frequencies or frequencies[0] > START_HZ or frequencies[-1] < STOP_HZ:
-        raise ValueError("SOL calibration must cover 0.5–60 MHz.")
+    if not frequencies or frequencies[0] > F_START_HZ or frequencies[-1] < F_STOP_HZ:
+        raise ValueError("SOL calibration must cover 1.3–60 MHz.")
 
 
 async def acquire_fine_scan(
@@ -54,7 +42,7 @@ async def acquire_fine_scan(
     connected: Callable[[], bool],
 ) -> str:
     validate_fine_calibration(calibration)
-    segments = fine_grid()
+    segments = overview_grid()
     lines = ["# HZ S RI R 50"]
     for index, segment in enumerate(segments):
         if cancelled():

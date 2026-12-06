@@ -7,13 +7,15 @@ import pytest
 from resources.fine_resolution import (
     FineScanCancelled,
     acquire_fine_scan,
-    fine_grid,
     s1p_filename,
+    validate_fine_calibration,
 )
+from resources.overview_scan_s1p import overview_grid
 from resources.sol_calibration import SolCalibration
 
 from magloop_vna.utils import parse_s1p
 from magloop_vna.vna import SweepResult
+from magloop_vna.vna_scan_peter import ScanState
 from ui_test_support import ui as ui
 
 
@@ -42,7 +44,7 @@ class Device:
         return SweepResult(frequencies, (0.2 + 0.05j,) * points)
 
 
-def test_fine_scan_captures_full_log_grid_and_calibrated_touchstone(tmp_path) -> None:
+def test_fine_scan_captures_inverse_frequency_segments_and_calibrated_touchstone(tmp_path) -> None:
     device = Device()
     progress = []
     data = asyncio.run(acquire_fine_scan(
@@ -52,16 +54,25 @@ def test_fine_scan_captures_full_log_grid_and_calibrated_touchstone(tmp_path) ->
     path = tmp_path / "capture.s1p"
     path.write_text(data, encoding="utf-8")
     frequencies, values = parse_s1p(path)
-    segments = fine_grid()
-    assert len(segments) == len(device.calls) == 230
+    segments = overview_grid()
+    assert len(segments) == len(device.calls) == 200
     assert all(points == 101 for _, _, points in device.calls)
-    assert len(frequencies) == 23_230
-    assert (frequencies[0], frequencies[-1]) == (500_000, 60_000_000)
+    assert len(frequencies) == 20_200
+    assert (frequencies[0], frequencies[-1]) == (1_300_000, 60_000_000)
     assert np.all(np.diff(frequencies) > 0)
     assert np.median(np.diff(frequencies[-101:])) > 100 * np.median(np.diff(frequencies[:101]))
+    u0, u1 = 1 / 1_300_000, 1 / 60_000_000
+    du = (u0 - u1) / (20_200 - 1)
+    for index, (start, stop, points) in enumerate(device.calls):
+        first = index * 101
+        assert abs(start - 1 / (u0 - first * du)) <= 51
+        assert abs(stop - 1 / (u0 - (first + 100) * du)) <= 51
+        assert tuple(frequencies[first:first + points]) == tuple(
+            start + point * (stop - start) // (points - 1) for point in range(points)
+        )
     np.testing.assert_allclose(values, 0.2 + 0.1j)
     assert data.startswith("# HZ S RI R 50\n")
-    assert progress[-1] == (230, 230)
+    assert progress[-1] == (200, 200)
 
 
 def test_fine_scan_cancels_after_inflight_segment() -> None:
@@ -99,7 +110,48 @@ def test_fine_scan_adds_extension_when_needed() -> None:
     assert s1p_filename("antenna.S1P") == "antenna.S1P"
 
 
-@pytest.mark.parametrize("frequencies", [(), (500_001, 60_000_000), (500_000, 59_999_999)])
+def test_s1p_name_uses_last_valid_vna_good_scan(ui) -> None:
+    module, element = ui
+    element("fine_scan_dialog").showModal = MagicMock()
+    module.window.calibrationFiles = SimpleNamespace(
+        suggestS1pName=lambda frequency: f"20261206_0246_antenna_xy_{frequency}MHz.s1p"
+    )
+    module.web_serial = object()
+
+    def suggested_filename() -> str:
+        module.open_fine_scan_dialog(None)
+        return element("fine_scan_filename").value
+
+    assert suggested_filename() == "20261206_0246_antenna_xy_14p1MHz.s1p"
+    result = SimpleNamespace(
+        state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
+        f_res=14_072_069.4, bint_est=20_000, circle_ok=True, tau_s=0,
+    )
+    module.publish_resonance_result(result)
+    assert suggested_filename() == "20261206_0246_antenna_xy_14p1MHz.s1p"
+    result.state_before = ScanState.ZOOM_SCAN
+    result.f_res = 7_000_000
+    module.publish_resonance_result(result)
+    result.state_before = ScanState.GOOD_SCAN
+    result.state_after = ScanState.INITIAL_SCAN
+    module.publish_resonance_result(result)
+    result.state_after = ScanState.GOOD_SCAN
+    result.f_res = float("nan")
+    module.publish_resonance_result(result)
+    module.demo_source = object()
+    result.f_res = 28_000_000
+    module.publish_resonance_result(result)
+    assert suggested_filename() == "20261206_0246_antenna_xy_14p1MHz.s1p"
+    module.demo_source = None
+    result.f_res = 7_000_000
+    module.publish_resonance_result(result)
+    assert suggested_filename() == "20261206_0246_antenna_xy_7p0MHz.s1p"
+    result.f_res = 10_160_000
+    module.publish_resonance_result(result)
+    assert suggested_filename() == "20261206_0246_antenna_xy_10p2MHz.s1p"
+
+
+@pytest.mark.parametrize("frequencies", [(), (1_300_001, 60_000_000), (1_300_000, 59_999_999)])
 def test_fine_scan_rejects_missing_calibration_range_before_pausing(ui, frequencies) -> None:
     module, element = ui
     device = Device()
@@ -112,10 +164,14 @@ def test_fine_scan_rejects_missing_calibration_range_before_pausing(ui, frequenc
 
     asyncio.run(module.start_fine_scan(None))
 
-    assert "must cover 0.5–60 MHz" in element("fine_scan_status").innerText
+    assert "must cover 1.3–60 MHz" in element("fine_scan_status").innerText
     assert module.sweep_running
     assert not device.initialized
     assert not module.fine_scan_active
+
+
+def test_fine_scan_accepts_calibration_covering_exact_scan_range() -> None:
+    validate_fine_calibration(SolCalibration((1_300_000, 60_000_000), (), (), ()))
 
 
 def test_fine_scan_pauses_and_resumes_running_sweep(ui, monkeypatch) -> None:
@@ -146,10 +202,10 @@ def test_fine_scan_pauses_and_resumes_running_sweep(ui, monkeypatch) -> None:
 
     asyncio.run(run())
     assert device.initialized
-    assert len(device.calls) == 230
+    assert len(device.calls) == 200
     data, filename = module.window.calibrationFiles.saveS1p.call_args.args
     assert filename == "antenna_xy.s1p"
-    assert len(data.splitlines()) == 23_231
+    assert len(data.splitlines()) == 20_201
     schedule.assert_called_once()
     assert element("fine_scan_dialog").close.called
     assert not module.fine_scan_active
@@ -207,6 +263,9 @@ def test_cancelling_inflight_fine_scan_resumes_without_download(ui, monkeypatch)
         device.sweep = delayed_sweep
         task = asyncio.create_task(module.start_fine_scan(None))
         await started.wait()
+        assert element("fine_scan_start").disabled
+        assert element("fine_scan_filename").disabled
+        assert not element("fine_scan_cancel").disabled
         module.request_fine_scan_cancel()
         assert not task.done()
         finish.set()
@@ -218,3 +277,5 @@ def test_cancelling_inflight_fine_scan_resumes_without_download(ui, monkeypatch)
     schedule.assert_called_once()
     assert "cancelled" in element("fine_scan_status").innerText
     assert not module.fine_scan_active
+    assert not element("fine_scan_start").disabled
+    assert not element("fine_scan_filename").disabled

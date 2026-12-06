@@ -77,6 +77,7 @@ calibration_measurements: dict[str, CalibrationMeasurement] = {}
 latest_measurement: CalibrationMeasurement | None = None
 latest_frequency_range_hz: tuple[int, int] | None = None
 latest_resonance: ScanResult | None = None
+last_good_scan_frequency_hz: float | None = None
 sol_calibration: SolCalibration | None = None
 resonance_search: ResonanceSearch | None = None
 device_id: str | None = None
@@ -268,7 +269,9 @@ def update_prototype_standard_controls() -> None:
     download_button = document.getElementById("download_vna_info")
     download_button.hidden = vna_diagnostic_report is None
     download_button.disabled = vna_diagnostic_report is None
-    document.getElementById("fine_scan_open").disabled = prototype_dialog_busy or connection_in_progress
+    fine_scan_button = document.getElementById("fine_scan_open")
+    fine_scan_button.hidden = not connected or vna_device is None or connection_in_progress
+    fine_scan_button.disabled = prototype_dialog_busy or connection_in_progress
 
 
 @when("change", "#prototype_demo")
@@ -1193,7 +1196,11 @@ def download_vna_info(event) -> None:
 def open_fine_scan_dialog(event) -> None:
     if prototype_dialog_busy or connection_in_progress:
         return
-    document.getElementById("fine_scan_filename").value = window.calibrationFiles.suggestS1pName()
+    frequency = (
+        f"{last_good_scan_frequency_hz / 1e6:.1f}".replace(".", "p")
+        if last_good_scan_frequency_hz is not None else "14p1"
+    )
+    document.getElementById("fine_scan_filename").value = window.calibrationFiles.suggestS1pName(frequency)
     document.getElementById("fine_scan_status").innerText = ""
     document.getElementById("fine_scan_dialog").showModal()
 
@@ -1494,7 +1501,16 @@ def play_resonance_beep(scan_result: ScanResult) -> None:
 
 
 def publish_resonance_result(scan_result: ScanResult) -> None:
-    global latest_resonance
+    global last_good_scan_frequency_hz, latest_resonance
+    if (
+        web_serial is not None and demo_source is None
+        and scan_result.state_before == ScanState.GOOD_SCAN
+        and scan_result.state_after == ScanState.GOOD_SCAN
+        and scan_result.f_res is not None
+        and math.isfinite(scan_result.f_res)
+        and scan_result.f_res > 0
+    ):
+        last_good_scan_frequency_hz = scan_result.f_res
     latest_resonance = (
         scan_result
         if scan_result.state_after == ScanState.GOOD_SCAN

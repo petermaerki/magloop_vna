@@ -45,6 +45,7 @@ def test_park_scan_shows_swr_limit_area_and_label(monkeypatch) -> None:
     smith = figure.axes[0]
     area = next(patch for patch in smith.patches if patch.get_gid() == "park-swr-area")
     label = next(text for text in smith.texts if text.get_gid() == "park-swr-label")
+    note = next(text for text in smith.texts if text.get_gid() == "park-swr-note")
     assert area.center == (0, 0)
     assert area.radius == pytest.approx((1.5 - 1) / (1.5 + 1))
     assert area.get_facecolor() == pytest.approx(to_rgba("#808080", alpha=0.35))
@@ -53,7 +54,12 @@ def test_park_scan_shows_swr_limit_area_and_label(monkeypatch) -> None:
     resistance_label = next(text for text in smith.texts if text.get_text() == "0.5")
     assert label.get_fontsize() == resistance_label.get_fontsize()
     assert label.get_fontfamily() == resistance_label.get_fontfamily()
+    assert note.get_text() == "avoid VNA interference\nwhile receiving"
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    assert note.get_window_extent().y1 < label.get_window_extent().y0
     assert 'id="park-swr-area"' in svg and 'id="park-swr-label"' in svg
+    assert 'id="park-swr-note"' in svg
     assert 'id="live-s11"' in svg
 
 
@@ -61,6 +67,7 @@ def test_park_scan_area_is_absent_by_default() -> None:
     svg = smith_chart_svg()
     assert 'id="park-swr-area"' not in svg
     assert 'id="park-swr-label"' not in svg
+    assert 'id="park-swr-note"' not in svg
 
 
 def test_swr_chart_uses_live_frequencies_and_swr_values(monkeypatch) -> None:

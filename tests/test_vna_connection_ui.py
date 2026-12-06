@@ -106,6 +106,7 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
         element("prototype_dialog").close.assert_not_called()
         assert element("prototype_vna").disabled
         assert element("prototype_short").disabled
+        assert element("fine_scan_open").hidden
         identity_ready.set()
         await initializing.wait()
         element("prototype_dialog").close.assert_not_called()
@@ -118,6 +119,7 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
         assert module.vna_sweep_supported
         assert module.active_connection_number == 1
         assert not element("prototype_vna_show_label").hidden
+        assert not element("fine_scan_open").hidden
         assert not element("prototype_short").disabled
         assert "FW: 1.2.3. SN: test-vna." in element("serial_device_info").innerText
         assert module.vna_diagnostic_report["support_status"]["protocol_implemented"]
@@ -473,6 +475,31 @@ def test_vna_info_button_is_hidden_until_a_connection_attempt(ui) -> None:
     module._start_vna_diagnostics()
     assert not button.hidden
     assert not button.disabled
+
+
+def test_s1p_button_is_visible_only_with_connected_vna(ui) -> None:
+    module, element = ui
+    button = element("fine_scan_open")
+
+    module.update_prototype_standard_controls()
+    assert button.hidden
+    module.demo_source = object()
+    module.update_prototype_standard_controls()
+    assert button.hidden
+    module.demo_source = None
+    module.web_serial = object()
+    module.update_prototype_standard_controls()
+    assert button.hidden
+    module.vna_device = object()
+    module.connection_in_progress = True
+    module.update_prototype_standard_controls()
+    assert button.hidden
+    module.connection_in_progress = False
+    module.update_prototype_standard_controls()
+    assert not button.hidden
+    module.web_serial = None
+    module.update_prototype_standard_controls()
+    assert button.hidden
 
 
 def test_vna_info_download_includes_diagnostics_without_measurement_data(ui) -> None:
