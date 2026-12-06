@@ -99,9 +99,11 @@
     <a id="tuning_bar_help" class="bar_help" href="./description.html#frequency" target="magloop_vna_description" aria-label="Help for frequency bar (opens in a separate tab)" hidden>?</a>
   </div>
 </fieldset>
-<button id="test_vna_init" type="button">Test VNA init</button>
+<fieldset class="mt-2 min-w-0 rounded border border-gray-300 bg-white px-3 py-1">
+  <legend class="px-1 text-sm font-semibold">Info</legend>
+  <div id="scan_info" class="break-all text-sm">-</div>
+</fieldset>
 <div><span id="serial_output">No serial port selected.</span> <span id="sweep_error" aria-live="polite"></span></div>
-<div id="output">-</div>
 <div class="mt-2 flex flex-wrap gap-4">
   <div id="calibration_status" class="text-sm" aria-live="polite"></div>
   <div id="calibration_storage_status" class="text-sm" aria-live="polite"></div>

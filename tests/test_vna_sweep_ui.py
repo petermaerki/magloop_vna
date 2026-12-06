@@ -267,20 +267,19 @@ def test_serial_timeout_stops_sweep_without_retrying_unsynchronized_data(
 
 
 @pytest.mark.parametrize(
-    ("state", "frequency_hz", "bandwidth_hz", "found", "bandwidth", "status"),
+    ("state", "frequency_hz", "bandwidth_hz", "found", "bandwidth"),
     [
-        (ScanState.INITIAL_SCAN, 14_123_456.7, 12_345.6, "-", "-", "14.123457 MHz"),
-        (ScanState.ZOOM_SCAN, 14_123_456.7, 12_345.6, "-", "-", "14.123457 MHz"),
+        (ScanState.INITIAL_SCAN, 14_123_456.7, 12_345.6, "-", "-"),
+        (ScanState.ZOOM_SCAN, 14_123_456.7, 12_345.6, "-", "-"),
         (
             ScanState.GOOD_SCAN,
             14_123_456.7,
             12_345.6,
             "14.123457",
             "12.346",
-            "14.123457 MHz",
         ),
-        (ScanState.GOOD_SCAN, 14_123_456.7, None, "14.123457", "-", "14.123457 MHz"),
-        (ScanState.GOOD_SCAN, None, 12_345.6, "-", "-", "No resonance detected"),
+        (ScanState.GOOD_SCAN, 14_123_456.7, None, "14.123457", "-"),
+        (ScanState.GOOD_SCAN, None, 12_345.6, "-", "-"),
     ],
 )
 def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
@@ -291,7 +290,6 @@ def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
     bandwidth_hz,
     found,
     bandwidth,
-    status,
 ) -> None:
     module, element = ui
     frequencies = (100_000, 100_000_000)
@@ -346,7 +344,8 @@ def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
     search.process.assert_called_once()
     assert len(module.latest_measurement.frequencies_hz) == 2
     assert module.latest_frequency_range_hz is None
-    assert any(state.value in text and status in text for text in statuses)
+    assert statuses and all("Resonance search:" not in text for text in statuses)
+    assert "VNA init answers" not in element("serial_output").innerText
     assert element("resonance_found").innerText == found
     assert element("bint_measured").innerText == bandwidth
     assert element("resonance_status").innerText == "Resonance search stopped."

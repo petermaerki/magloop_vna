@@ -66,6 +66,21 @@ class ResonanceSearch(scanner.ResonanceScanner):
     def next_segments(self) -> tuple[SweepSegment, ...]:
         if self.state == scanner.ScanState.INITIAL_SCAN:
             self._reset()
+        if self.state == scanner.ScanState.PARK_SCAN:
+            start = scanner.PARK_START_HZ
+            stop = scanner.PARK_STOP_HZ
+            points = scanner.PARK_POINTS
+            step = (stop - start) // (points - 1)
+            segment = SweepSegment(start, step, points)
+            self._config = SweepConfig(
+                segments=1,
+                points_per_segment=points,
+                segment_starts=[float(start)],
+                segment_stops=[float(stop)],
+                step_ratio_actual=1 + step / start,
+            )
+            self._frequencies = tuple(start + i * step for i in range(points))
+            return (segment,)
         if not (
             math.isfinite(self._f_lo)
             and math.isfinite(self._f_hi)

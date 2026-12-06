@@ -85,7 +85,7 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
 
             return Device()
 
-        async def cycle(_serial, _result):
+        async def cycle(_serial):
             await stop.wait()
             module.sweep_running = False
 
@@ -523,6 +523,24 @@ def test_vna_info_download_includes_diagnostics_without_measurement_data(ui) -> 
     assert "download started" in element("vna_info_status").innerText
 
 
+def test_scan_info_counts_scans_and_resets_on_initial_scan(ui) -> None:
+    module, element = ui
+    segments = (SweepSegment(500_000, 500_000, 2), SweepSegment(2_000_000, 1_000_000, 2))
+    module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
+    assert element("scan_info").innerText == "000_initial_scan_4pts_2_seg_0.5MHz_3_MHz"
+    zoom = (SweepSegment(1_500_000, 10_000, 21),)
+    module.record_resonance_scan(ScanState.ZOOM_SCAN, zoom, source="vna")
+    module.record_resonance_scan(ScanState.GOOD_SCAN, zoom, source="vna")
+    module.record_resonance_scan(ScanState.ZOOM_SCAN, zoom, source="vna")
+    assert element("scan_info").innerText == "003_zoom_scan_21pts_1_seg_1.5MHz_1.7_MHz"
+    precise = (SweepSegment(1_450_370, 196_950, 2),)
+    module.record_resonance_scan(ScanState.INITIAL_SCAN, precise, source="demo")
+    assert element("scan_info").innerText == (
+        "000_initial_scan_2pts_1_seg_1.45037MHz_1.64732_MHz"
+    )
+    assert [entry["number"] for entry in module.scan_history] == [1, 2, 3, 4, 5]
+
+
 def test_vna_info_download_keeps_last_200_resonance_scans(ui) -> None:
     module, _ = ui
     module._start_vna_diagnostics()
@@ -583,7 +601,7 @@ def test_resonance_scan_history_records_started_hardware_scan_on_failure(ui) -> 
         raise OSError("disconnected")
 
     with pytest.raises(module.SweepCommunicationError, match="disconnected"):
-        asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=fail), ""))
+        asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=fail)))
 
     assert list(module.scan_history) == [{
         "number": 1,
@@ -648,7 +666,7 @@ def test_vna_info_includes_real_raw_and_calibrated_scan_values(ui) -> None:
             s11_raw=(0.4 + 0.2j,) * points,
         )
 
-    asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=sweep), ""))
+    asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=sweep)))
     module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
     module.download_vna_info(None)
 
@@ -663,6 +681,35 @@ def test_vna_info_includes_real_raw_and_calibrated_scan_values(ui) -> None:
     assert entry["frequencies_hz"][-1] == entry["stop_hz"]
     assert entry["s11_raw"] == [[0.4, 0.2]] * 111
     assert entry["s11_processed"] == [[0.2, 0.1]] * 111
+
+
+def test_vna_park_scan_uses_fixed_range_and_returns_to_initial(ui) -> None:
+    module, element = ui
+    module.sol_calibration = module.SolCalibration(
+        (100_000, 100_000_000), (0j, 0j), (0j, 0j), (1 + 0j, 1 + 0j)
+    )
+    module.sweep_running = True
+    scans = []
+
+    async def sweep(*, start_hz, stop_hz, points):
+        scans.append((start_hz, stop_hz, points))
+        frequencies = tuple(
+            start_hz + i * (stop_hz - start_hz) // (points - 1)
+            for i in range(points)
+        )
+        values = (0j,) * points if start_hz != 100_000 else (0.2 + 0j,) * points
+        return SweepResult(frequencies, values)
+
+    device = SimpleNamespace(sweep=sweep)
+    asyncio.run(module.run_sweep_cycle(device))
+    assert module.resonance_search.state == ScanState.PARK_SCAN
+    assert module.smith_chart_svg.call_args.kwargs["park_scan"]
+    asyncio.run(module.run_sweep_cycle(device))
+    assert scans[-1] == (100_000, 110_000, 11)
+    assert module.resonance_search.state == ScanState.INITIAL_SCAN
+    assert not module.smith_chart_svg.call_args.kwargs["park_scan"]
+    assert element("scan_info").innerText == "001_park_scan_11pts_1_seg_0.1MHz_0.11_MHz"
+    assert [entry["scan"] for entry in module.scan_history] == ["initial_scan", "park_scan"]
 
 
 def test_vna_info_retains_completed_segments_when_scan_fails(ui) -> None:
@@ -684,7 +731,7 @@ def test_vna_info_retains_completed_segments_when_scan_fails(ui) -> None:
         return SweepResult((100, 110), (0.25 + 0.5j, -0.5 - 0.25j))
 
     with pytest.raises(module.SweepCommunicationError, match="disconnected"):
-        asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=sweep), ""))
+        asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=sweep)))
     module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
     module.download_vna_info(None)
     entry = json.loads(module.window.calibrationFiles.save.call_args.args[0])["scan_history"][0]

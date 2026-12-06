@@ -363,6 +363,22 @@ def test_bar_help_links_to_description_sections() -> None:
     assert all((root / image).is_file() for image in images)
 
 
+def test_sweep_controls_have_no_debug_button_or_output() -> None:
+    class Elements(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ids = set()
+
+        def handle_starttag(self, tag, attrs) -> None:
+            self.ids.add(dict(attrs).get("id"))
+
+    fragment = Elements()
+    fragment.feed((Path(__file__).parents[1] / "resources/page_vna.html").read_text())
+    assert "test_vna_init" not in fragment.ids
+    assert "output" not in fragment.ids
+    assert {"search_resonance", "sweep_error", "resonance_status"} <= fragment.ids
+
+
 @pytest.mark.parametrize(
     "connected,supported", [(False, False), (True, False), (True, True)]
 )

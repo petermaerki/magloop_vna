@@ -56,6 +56,7 @@ vna_device: VnaDevice | None = None
 vna_diagnostic_report: dict[str, Any] | None = None
 scan_history: deque[dict[str, Any]] = deque(maxlen=200)
 scan_sequence = count(1)
+scan_info_number = -1
 connection_sequence = count(1)
 active_connection_number: int | None = None
 sweep_running = False
@@ -565,10 +566,12 @@ def update_smith_chart() -> None:
                 "calibration_status"
             ).innerText = "SOL calibration active (live S11 corrected)."
     frequencies = latest_measurement.frequencies_hz if live is not None else None
+    park_scan = resonance_search is not None and resonance_search.state == ScanState.PARK_SCAN
     try:
         svg = smith_chart_svg(
             live, selected, frequencies_hz=frequencies, resonance=latest_resonance,
             frequency_range_hz=latest_frequency_range_hz,
+            park_scan=park_scan,
             target_frequency_hz=target_resonance_mhz * 1e6,
         )
     except ValueError as e:
@@ -580,6 +583,7 @@ def update_smith_chart() -> None:
         svg = smith_chart_svg(
             live, selected, frequencies_hz=frequencies,
             frequency_range_hz=latest_frequency_range_hz,
+            park_scan=park_scan,
         )
     else:
         status = document.getElementById("resonance_status")
@@ -587,7 +591,7 @@ def update_smith_chart() -> None:
             status.innerText = (
                 "Resonance search paused."
                 if not document.getElementById("search_resonance").checked
-                else "Resonance search running." if sweep_running else "Resonance search stopped."
+                else ""
             )
     document.getElementById("smith_chart_plot").innerHTML = svg
     update_bar_help_positions()
@@ -678,9 +682,6 @@ def pause_resonance_search() -> None:
     if sweep_in_progress:
         resonance_pause_requested = True
         sweep_running = False
-        button = document.getElementById("test_vna_init")
-        button.innerText = "Pausing..."
-        button.disabled = True
     document.getElementById("resonance_status").innerText = "Resonance search paused."
 
 
@@ -1243,11 +1244,6 @@ async def select_serial() -> bool:
     return True
 
 
-@when("click", "#test_vna_init")
-async def test_vna_init(event) -> None:
-    await run_sweep()
-
-
 class SweepCommunicationError(RuntimeError):
     pass
 
@@ -1258,6 +1254,7 @@ def record_resonance_scan(
     *,
     source: Literal["vna", "demo"],
 ) -> dict[str, Any]:
+    global scan_info_number
     last = segments[-1]
     entry: dict[str, Any] = {
         "number": next(scan_sequence),
@@ -1274,6 +1271,15 @@ def record_resonance_scan(
         "s11_processed": None,
     }
     scan_history.append(entry)
+    scan_info_number = (
+        0 if state == ScanState.INITIAL_SCAN else scan_info_number + 1
+    )
+    start_mhz = f"{entry['start_hz'] / 1e6:.6f}".rstrip("0").rstrip(".")
+    stop_mhz = f"{entry['stop_hz'] / 1e6:.6f}".rstrip("0").rstrip(".")
+    document.getElementById("scan_info").innerText = (
+        f"{scan_info_number:03d}_{state.value}_{entry['points']}pts_"
+        f"{entry['segments']}_seg_{start_mhz}MHz_{stop_mhz}_MHz"
+    )
     return entry
 
 
@@ -1333,14 +1339,7 @@ def publish_resonance_result(scan_result: ScanResult) -> None:
     else:
         set_resonance_measurements(None)
     play_resonance_beep(scan_result)
-    frequency = (
-        f" Resonance: {scan_result.f_res / 1e6:.6f} MHz."
-        if scan_result.f_res is not None
-        else " No resonance detected."
-    )
-    document.getElementById(
-        "resonance_status"
-    ).innerText = f"Resonance search: {scan_result.state_after.value}.{frequency}"
+    document.getElementById("resonance_status").innerText = ""
 
 
 def run_demo_sweep_cycle(source: FileDataSource) -> None:
@@ -1372,7 +1371,7 @@ def run_demo_sweep_cycle(source: FileDataSource) -> None:
     update_smith_chart()
 
 
-async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
+async def run_sweep_cycle(vna: VnaDevice) -> None:
     global latest_frequency_range_hz, latest_measurement, latest_resonance, resonance_search
     request = calibration_capture.begin_sweep()
     calibration = sol_calibration
@@ -1391,9 +1390,6 @@ async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
             set_resonance_measurements(None)
         search = resonance_search
         segments = search.next_segments()
-        document.getElementById(
-            "resonance_status"
-        ).innerText = f"Resonance search: {search.state.value}."
     frequencies: list[int] = []
     values: list[complex] = []
     entry: dict[str, Any] | None = None
@@ -1454,8 +1450,7 @@ async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
     set_serial_output(
         f"{'Resonance' if search is not None else 'Calibration'} sweep: "
         f"{measurement.frequencies_hz[0]}-{measurement.frequencies_hz[-1]} Hz "
-        f"({len(measurement.frequencies_hz)} points, {len(segments)} segments). "
-        f"VNA init answers: {init_result}."
+        f"({len(measurement.frequencies_hz)} points, {len(segments)} segments)."
     )
 
 
@@ -1464,12 +1459,9 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
     global resonance_pause_requested
     global resonance_search, restart_after_stop
     global sweep_in_progress, sweep_running, sweep_task
-    sweep_button = document.getElementById("test_vna_init")
     if sweep_in_progress:
         if sweep_running:
             sweep_running = False
-            sweep_button.innerText = "Stopping..."
-            sweep_button.disabled = True
         if ready is not None:
             ready.set_result(False)
         return
@@ -1487,12 +1479,10 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
     sweep_task = asyncio.current_task()
     sweep_in_progress = True
     sweep_running = True
-    sweep_button.disabled = True
     capture_error = "Sweep stopped before the calibration measurement completed."
     document.getElementById("sweep_error").innerText = ""
     try:
         source = demo_source
-        result = ""
         if source is None:
             if web_serial is None and not await open_port():
                 return
@@ -1501,10 +1491,7 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                 return
             if vna_device is None:
                 raise RuntimeError("VNA protocol driver is unavailable; reconnect.")
-            result = await vna_device.initialize()
-            print(f"VNA init answers: {result}")
-        sweep_button.innerText = "Stop sweep"
-        sweep_button.disabled = False
+            await vna_device.initialize()
         if ready is not None:
             ready.set_result(True)
 
@@ -1517,7 +1504,7 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                         raise RuntimeError(
                             "VNA protocol driver is unavailable; reconnect."
                         )
-                    await run_sweep_cycle(vna_device, result)
+                    await run_sweep_cycle(vna_device)
             except SweepCommunicationError:
                 raise
             except Exception as e:
@@ -1563,8 +1550,6 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
             resonance_search = None
         resonance_pause_requested = False
         calibration_capture.fail_pending(capture_error)
-        sweep_button.innerText = "Test VNA init"
-        sweep_button.disabled = False
         if restart_after_stop:
             restart_after_stop = False
             if (
@@ -1633,8 +1618,6 @@ def testxy():
 
 
 testxy()
-
-document.getElementById("output").innerText = "magloop_vna.main.main() executed"
 
 loading = document.getElementById("loading")
 if loading is not None:

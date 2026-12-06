@@ -20,6 +20,7 @@ from resources.calibration_sweep import CalibrationMeasurement
 from resources.default import TARGET_RESONANCE_MHZ
 
 from magloop_vna.vna_scan_peter import (
+    PARK_MAX_REFLECTION,
     ScanResult,
     _compute_fres_bloaded,
     _draw_smith_chart,
@@ -177,6 +178,7 @@ def smith_chart_svg(
     frequencies_hz: Sequence[int] | None = None,
     frequency_range_hz: tuple[int, int] | None = None,
     resonance: ScanResult | None = None,
+    park_scan: bool = False,
     target_frequency_hz: float = TARGET_RESONANCE_MHZ * 1e6,
 ) -> str:
     if live is not None and (
@@ -248,6 +250,18 @@ def smith_chart_svg(
         fig.subplots_adjust(bottom=(4.6 * 0.11 + 1) / 5.6, top=(4.6 * 0.88 + 1) / 5.6)
     _draw_smith_chart(ax)
     _label_smith_chart(ax)
+    if park_scan:
+        park_area = Circle(
+            (0, 0), PARK_MAX_REFLECTION, facecolor="#808080", edgecolor="#808080",
+            alpha=0.35, linewidth=1, zorder=1,
+        )
+        park_area.set_gid("park-swr-area")
+        ax.add_patch(park_area)
+        label = ax.text(
+            0, -PARK_MAX_REFLECTION - 0.03, "park_scan",
+            ha="center", va="top", fontsize=18, zorder=3,
+        )
+        label.set_gid("park-swr-label")
     for name, measurement in (calibrations or {}).items():
         values = measurement.s11_raw
         (line,) = ax.plot(

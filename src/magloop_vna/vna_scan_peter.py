@@ -10,6 +10,7 @@ States
 initial_scan  : wide scan over the full frequency range to find a resonance
 zoom_scan     : iteratively narrow the scan window around the detected resonance
 good_scan     : tracks raw measurements; displays averaged recent sweeps
+park_scan     : monitors a matched load at 100–110 kHz
 
 Transitions
 -----------
@@ -20,6 +21,8 @@ zoom_scan     → initial_scan     resonance_lost: no resonance detected
 good_scan     → good_scan        tracking_resonance: apply 5% of drift up to one
                                grid step; re-centre fully for larger drift
 good_scan     → initial_scan     resonance_lost: circle no longer visible
+any scan      → park_scan        all measured SWR values are below 1.5
+park_scan     → initial_scan     any measured SWR is 1.5 or greater
 
 In good_scan, raw measurements drive tracking so large changes are handled
 immediately. The avg parameter sets the number of complex S11 sweeps averaged
@@ -157,6 +160,14 @@ class ScanState(enum.Enum):
     INITIAL_SCAN = "initial_scan"
     ZOOM_SCAN    = "zoom_scan"
     GOOD_SCAN    = "good_scan"
+    PARK_SCAN    = "park_scan"
+
+
+PARK_START_HZ = 100_000
+PARK_STOP_HZ = 110_000
+PARK_POINTS = 11
+PARK_MAX_SWR = 1.5
+PARK_MAX_REFLECTION = (PARK_MAX_SWR - 1) / (PARK_MAX_SWR + 1)
 
 
 @dataclass
@@ -425,18 +436,35 @@ class ResonanceScanner:
 
     def step(self) -> ScanResult:
         """Execute one scan and advance the state machine."""
-        if self._state == ScanState.INITIAL_SCAN:
-            return self._step_initial()
-        elif self._state == ScanState.ZOOM_SCAN:
-            return self._step_zoom()
-        else:
-            return self._step_good()
+        state = self._state
+        if state == ScanState.INITIAL_SCAN:
+            self._reset()
+        cfg, grid, gamma = self._measure()
+        if not len(gamma) or len(gamma) != len(grid) or not np.all(np.isfinite(gamma)):
+            raise ValueError("Invalid resonance scan measurements")
+        matched = bool(np.all(np.abs(gamma) < PARK_MAX_REFLECTION))
+        if matched:
+            if self._source.f_min_hz > PARK_START_HZ or self._source.f_max_hz < PARK_STOP_HZ:
+                raise ValueError("Park scan range is outside the measurement or calibration range")
+            if state != ScanState.PARK_SCAN:
+                self._reset()
+                self._state = ScanState.PARK_SCAN
+            return ScanResult(state, self._state, cfg, grid, gamma, None, None, None, False)
+        if state == ScanState.PARK_SCAN:
+            self._state = ScanState.INITIAL_SCAN
+            self._reset()
+            return ScanResult(state, self._state, cfg, grid, gamma, None, None, None, False)
+        if state == ScanState.INITIAL_SCAN:
+            return self._step_initial(cfg, grid, gamma)
+        if state == ScanState.ZOOM_SCAN:
+            return self._step_zoom(cfg, grid, gamma)
+        return self._step_good(cfg, grid, gamma)
 
     # ── state handlers ────────────────────────────────────────────────────────
 
-    def _step_initial(self) -> ScanResult:
-        self._reset()
-        cfg, grid, gamma = self._measure()
+    def _step_initial(
+        self, cfg: SweepConfig, grid: np.ndarray, gamma: np.ndarray
+    ) -> ScanResult:
         self._tau_best = _estimate_tau_linear(grid, gamma)
         f_res = _detect(grid, gamma)
 
@@ -460,8 +488,9 @@ class ResonanceScanner:
             circle_ok=_circle_feasible(gamma),
         )
 
-    def _step_zoom(self) -> ScanResult:
-        cfg, grid, gamma = self._measure()
+    def _step_zoom(
+        self, cfg: SweepConfig, grid: np.ndarray, gamma: np.ndarray
+    ) -> ScanResult:
         state_before = ScanState.ZOOM_SCAN
 
         f_res, circle_ok = _detect_tracked(grid, gamma, self._tau_best)
@@ -517,8 +546,9 @@ class ResonanceScanner:
             circle_ok=circle_ok,
         )
 
-    def _step_good(self) -> ScanResult:
-        cfg, grid, gamma = self._measure()
+    def _step_good(
+        self, cfg: SweepConfig, grid: np.ndarray, gamma: np.ndarray
+    ) -> ScanResult:
         state_before = ScanState.GOOD_SCAN
         averaged_sweeps = 1
 
@@ -617,7 +647,17 @@ class ResonanceScanner:
         return total / count, int(np.max(count))
 
     def _measure(self) -> tuple[SweepConfig, np.ndarray, np.ndarray]:
-        cfg = compute_grid(self._f_lo, self._f_hi, self._step_ratio)
+        if self._state == ScanState.PARK_SCAN:
+            cfg = SweepConfig(
+                segments=1,
+                points_per_segment=PARK_POINTS,
+                segment_starts=[float(PARK_START_HZ)],
+                segment_stops=[float(PARK_STOP_HZ)],
+                step_ratio_actual=1 + (PARK_STOP_HZ - PARK_START_HZ)
+                / (PARK_POINTS - 1) / PARK_START_HZ,
+            )
+        else:
+            cfg = compute_grid(self._f_lo, self._f_hi, self._step_ratio)
         grid = _vna_grid(cfg)
         gamma = self._source.measure(grid)
         return cfg, grid, gamma

@@ -3,9 +3,9 @@ import warnings
 import numpy as np
 import pytest
 from resources import constants
-from resources.calibration_sweep import CalibrationMeasurement
+from resources.calibration_sweep import CalibrationMeasurement, SweepSegment
 from resources.resonance_search import ResonanceSearch
-from resources.sol_calibration import calculate_sol
+from resources.sol_calibration import SolCalibration, calculate_sol
 
 from magloop_vna import vna_scan_peter
 from magloop_vna.vna_scan_peter import ScanState, _detrended_phase
@@ -42,6 +42,77 @@ def scan(search: ResonanceSearch, resonant: bool = True):
     result = search.process(measurement)
     assert tuple(result.gamma) == pytest.approx(tuple(gamma))
     return result
+
+
+def process_reflections(search: ResonanceSearch, values: tuple[complex, ...]):
+    segments = search.next_segments()
+    frequencies = tuple(
+        segment.start_hz + i * segment.step_hz
+        for segment in segments
+        for i in range(segment.points)
+    )
+    assert len(values) == len(frequencies)
+    return segments, search.process(CalibrationMeasurement(frequencies, values))
+
+
+@pytest.mark.parametrize("state", [ScanState.INITIAL_SCAN, ScanState.ZOOM_SCAN, ScanState.GOOD_SCAN])
+def test_matched_scan_enters_park_from_each_search_state(state) -> None:
+    ideal = SolCalibration((100_000, 100_000_000), (0j, 0j), (0j, 0j), (1 + 0j, 1 + 0j))
+    search = ResonanceSearch(ideal)
+    search._state = state
+    points = sum(segment.points for segment in search.next_segments())
+    _, result = process_reflections(search, (0.1j,) * points)
+
+    assert result.state_before == state
+    assert result.state_after == ScanState.PARK_SCAN
+    assert result.f_res is None
+    assert search.next_segments() == (SweepSegment(100_000, 1_000, 11),)
+
+
+def test_park_scans_until_any_swr_reaches_limit_then_restarts() -> None:
+    ideal = SolCalibration((100_000, 100_000_000), (0j, 0j), (0j, 0j), (1 + 0j, 1 + 0j))
+    search = ResonanceSearch(ideal)
+    points = sum(segment.points for segment in search.next_segments())
+    process_reflections(search, (0j,) * points)
+
+    segments, matched = process_reflections(search, (0.19j,) * 11)
+    assert segments == (SweepSegment(100_000, 1_000, 11),)
+    assert matched.state_before == matched.state_after == ScanState.PARK_SCAN
+    segments, unmatched = process_reflections(search, (0j,) * 10 + (0.2 + 0j,))
+    assert segments == (SweepSegment(100_000, 1_000, 11),)
+    assert unmatched.state_before == ScanState.PARK_SCAN
+    assert unmatched.state_after == ScanState.INITIAL_SCAN
+    assert search.next_segments()[0].start_hz >= constants.F_MIN_HZ
+
+
+def test_swr_at_limit_does_not_enter_park() -> None:
+    ideal = SolCalibration((100_000, 100_000_000), (0j, 0j), (0j, 0j), (1 + 0j, 1 + 0j))
+    search = ResonanceSearch(ideal)
+    points = sum(segment.points for segment in search.next_segments())
+    _, result = process_reflections(search, (0j,) * (points - 1) + (0.2 + 0j,))
+    assert result.state_after != ScanState.PARK_SCAN
+
+
+def test_park_requires_full_calibration_range() -> None:
+    search = ResonanceSearch(calibration(1_500_000, 30_000_000))
+    points = sum(segment.points for segment in search.next_segments())
+    with pytest.raises(ValueError, match="Park scan range.*calibration"):
+        process_reflections(search, (raw(0),) * points)
+
+
+def test_standalone_scanner_measures_exact_park_grid() -> None:
+    class Source(vna_scan_peter.DataSource):
+        f_min_hz = 100_000
+        f_max_hz = 100_000_000
+
+        def measure(self, frequencies):
+            return np.zeros(len(frequencies), dtype=complex)
+
+    scanner = vna_scan_peter.ResonanceScanner(Source())
+    assert scanner.step().state_after == ScanState.PARK_SCAN
+    result = scanner.step()
+    assert result.state_after == ScanState.PARK_SCAN
+    np.testing.assert_array_equal(result.grid, np.arange(100_000, 110_001, 1_000))
 
 
 def test_search_uses_corrected_data_zooms_and_tracks_then_restarts() -> None:

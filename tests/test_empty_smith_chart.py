@@ -30,12 +30,37 @@ def test_empty_smith_chart_has_grid_without_measurement_trace() -> None:
     assert root.tag == "{http://www.w3.org/2000/svg}svg"
     _, _, width, height = map(float, root.attrib["viewBox"].split())
     assert width > height
-    assert "SMITH" in svg
     assert r"$Z_0=50\ \Omega$" in svg
     assert "SWR" in svg and "MHz" in svg
     assert "+j0.25" in svg and "-j0.25" in svg
     assert "S11 Smith chart" not in svg
     assert "#e63946" not in svg
+
+
+def test_park_scan_shows_swr_limit_area_and_label(monkeypatch) -> None:
+    figure = Figure(figsize=(10.2, 4.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    svg = smith_chart_svg(live=(0j, 0.1j), frequencies_hz=(100_000, 110_000), park_scan=True)
+
+    smith = figure.axes[0]
+    area = next(patch for patch in smith.patches if patch.get_gid() == "park-swr-area")
+    label = next(text for text in smith.texts if text.get_gid() == "park-swr-label")
+    assert area.center == (0, 0)
+    assert area.radius == pytest.approx((1.5 - 1) / (1.5 + 1))
+    assert area.get_facecolor() == pytest.approx(to_rgba("#808080", alpha=0.35))
+    assert label.get_text() == "park_scan"
+    assert label.get_position()[1] < -area.radius
+    resistance_label = next(text for text in smith.texts if text.get_text() == "0.5")
+    assert label.get_fontsize() == resistance_label.get_fontsize()
+    assert label.get_fontfamily() == resistance_label.get_fontfamily()
+    assert 'id="park-swr-area"' in svg and 'id="park-swr-label"' in svg
+    assert 'id="live-s11"' in svg
+
+
+def test_park_scan_area_is_absent_by_default() -> None:
+    svg = smith_chart_svg()
+    assert 'id="park-swr-area"' not in svg
+    assert 'id="park-swr-label"' not in svg
 
 
 def test_swr_chart_uses_live_frequencies_and_swr_values(monkeypatch) -> None:
