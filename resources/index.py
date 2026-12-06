@@ -1,8 +1,11 @@
 import asyncio
 import random
+from collections import deque
+from collections.abc import Sequence
 from dataclasses import asdict
+from itertools import count
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from js import document, window
@@ -19,6 +22,7 @@ from resources.calibration_sweep import (
     CalibrationCapture,
     CalibrationMeasurement,
     IncompleteSweepError,
+    SweepSegment,
     calibration_grid,
 )
 from resources.default import DIAGRAM_WIDTH_PX, TARGET_RESONANCE_MHZ
@@ -49,6 +53,10 @@ from magloop_vna.vna_scan_peter import FileDataSource, ScanResult, ScanState
 web_serial: WebSerial | None = None
 vna_device: VnaDevice | None = None
 vna_diagnostic_report: dict[str, Any] | None = None
+scan_history: deque[dict[str, Any]] = deque(maxlen=200)
+scan_sequence = count(1)
+connection_sequence = count(1)
+active_connection_number: int | None = None
 sweep_running = False
 sweep_in_progress = False
 sweep_task: asyncio.Task[None] | None = None
@@ -203,6 +211,7 @@ def _start_vna_diagnostics() -> None:
         getattr(navigator, "userAgent", None),
         getattr(navigator, "serial", None) is not None,
     )
+    vna_diagnostic_report["connection"]["number"] = next(connection_sequence)
     update_prototype_standard_controls()
 
 
@@ -762,10 +771,11 @@ def describe_port(port) -> str:
 
 
 def set_serial_button(port) -> None:
-    global device_id, latest_frequency_range_hz, latest_measurement
+    global active_connection_number, device_id, latest_frequency_range_hz, latest_measurement
     global vna_device, vna_sweep_supported
     device_info = document.getElementById("serial_device_info")
     if port is None:
+        active_connection_number = None
         vna_device = None
         vna_sweep_supported = False
         device_id = None
@@ -804,7 +814,7 @@ async def open_port() -> bool:
 
 
 async def _open_port() -> bool:
-    global device_id, restart_after_stop, sweep_running, vna_device, web_serial
+    global active_connection_number, device_id, restart_after_stop, sweep_running, vna_device, web_serial
     global previously_used_port, previous_port_lookup_ready, vna_sweep_supported
     _start_vna_diagnostics()
     serial = getattr(window.navigator, "serial", None)
@@ -943,6 +953,7 @@ async def _open_port() -> bool:
         return False
 
     vna_device = connection.device
+    active_connection_number = vna_diagnostic_report["connection"]["number"]
     if connection.attempts_made > 1:
         _record_vna_diagnostic_warning(
             f"VNA connection succeeded on attempt {connection.attempts_made} "
@@ -1113,7 +1124,9 @@ def download_vna_info(event) -> None:
         return
     try:
         data, filename = serialize_diagnostic_report(
-            vna_diagnostic_report, web_serial is not None, VNA_DEVICE_PROFILES
+            {**vna_diagnostic_report, "scan_history": list(scan_history)},
+            web_serial is not None,
+            VNA_DEVICE_PROFILES,
         )
         window.calibrationFiles.save(data, filename)
     except Exception as e:
@@ -1238,6 +1251,45 @@ class SweepCommunicationError(RuntimeError):
     pass
 
 
+def record_resonance_scan(
+    state: ScanState,
+    segments: tuple[SweepSegment, ...],
+    *,
+    source: Literal["vna", "demo"],
+) -> dict[str, Any]:
+    last = segments[-1]
+    entry: dict[str, Any] = {
+        "number": next(scan_sequence),
+        "scan": state.value,
+        "source": source,
+        "device_id": device_id if source == "vna" else None,
+        "connection_number": active_connection_number if source == "vna" else None,
+        "start_hz": segments[0].start_hz,
+        "stop_hz": last.start_hz + last.step_hz * (last.points - 1),
+        "points": sum(segment.points for segment in segments),
+        "segments": len(segments),
+        "frequencies_hz": [],
+        "s11_raw": [],
+        "s11_processed": None,
+    }
+    scan_history.append(entry)
+    return entry
+
+
+def record_scan_measurement(
+    entry: dict[str, Any], frequencies: Sequence[int], values: Sequence[complex]
+) -> None:
+    for frequency, value in zip(frequencies, values, strict=True):
+        entry["frequencies_hz"].append(int(frequency))
+        entry["s11_raw"].append([float(value.real), float(value.imag)])
+
+
+def record_scan_result(entry: dict[str, Any], result: ScanResult) -> None:
+    entry["s11_processed"] = [
+        [float(value.real), float(value.imag)] for value in result.gamma
+    ]
+
+
 def publish_resonance_result(scan_result: ScanResult) -> None:
     global latest_resonance
     latest_resonance = (
@@ -1279,8 +1331,12 @@ def run_demo_sweep_cycle(source: FileDataSource) -> None:
         sample_frequencies += shift
     if sample_frequencies[0] < source.f_min_hz or sample_frequencies[-1] > source.f_max_hz:
         raise ValueError("Demo sweep exceeds the recorded frequency range")
+    entry = record_resonance_scan(search.state, segments, source="demo")
     measurement = CalibrationMeasurement(frequencies, tuple(source.measure(sample_frequencies)))
-    publish_resonance_result(search.process(measurement))
+    record_scan_measurement(entry, measurement.frequencies_hz, measurement.s11_raw)
+    result = search.process(measurement)
+    record_scan_result(entry, result)
+    publish_resonance_result(result)
     latest_measurement = measurement
     latest_frequency_range_hz = None
     update_smith_chart()
@@ -1310,6 +1366,7 @@ async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
         ).innerText = f"Resonance search: {search.state.value}."
     frequencies: list[int] = []
     values: list[complex] = []
+    entry: dict[str, Any] | None = None
     for index, segment in enumerate(segments):
         if (
             not sweep_running
@@ -1317,6 +1374,8 @@ async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
             or calibration_capture.begin_sweep() is not request
         ):
             return
+        if search is not None and index == 0:
+            entry = record_resonance_scan(search.state, segments, source="vna")
         try:
             part = await vna.sweep(
                 start_hz=segment.start_hz,
@@ -1328,6 +1387,8 @@ async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
             raise
         except Exception as e:
             raise SweepCommunicationError(f"{type(e).__name__}: {e}") from e
+        if entry is not None:
+            record_scan_measurement(entry, part.frequency_hz, part.s11_raw)
         if (
             not sweep_running
             or sol_calibration is not calibration
@@ -1350,7 +1411,10 @@ async def run_sweep_cycle(vna: VnaDevice, init_result: str) -> None:
         return
     measurement = CalibrationMeasurement(tuple(frequencies), tuple(values))
     if search is not None:
-        publish_resonance_result(search.process(measurement))
+        result = search.process(measurement)
+        assert entry is not None
+        record_scan_result(entry, result)
+        publish_resonance_result(result)
     else:
         latest_resonance = None
     latest_measurement = measurement

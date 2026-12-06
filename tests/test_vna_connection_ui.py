@@ -1,0 +1,903 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from resources import vna_backend, vna_connection_ui
+from resources.calibration_sweep import (
+    CalibrationMeasurement,
+    SweepSegment,
+)
+
+from magloop_vna.vna import DeviceInfo, SweepResult
+from magloop_vna.vna_scan_peter import ScanState
+from ui_test_support import (
+    install_binary_v2_test_device,
+    patch_vna_test_backend,
+    ui as ui,
+)
+
+
+@pytest.mark.parametrize("init_fails", [False, True])
+@pytest.mark.parametrize("usb_id", [(0x0483, 0x5740), (0x1234, 0x5678)])
+def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
+    ui, monkeypatch, init_fails, usb_id
+) -> None:
+    module, element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(
+            usbVendorId=usb_id[0],
+            usbProductId=usb_id[1],
+        )
+    )
+    element("prototype_dialog").showModal = MagicMock()
+
+    async def run():
+        identifying = asyncio.Event()
+        identity_ready = asyncio.Event()
+        initializing = asyncio.Event()
+        init_ready = asyncio.Event()
+        stop = asyncio.Event()
+        requests = []
+
+        class Serial:
+            def __init__(self, _port):
+                pass
+
+            async def open(self):
+                pass
+
+        async def request_port():
+            requests.append(port)
+            return port
+
+        async def connect(_serial):
+            identifying.set()
+            await identity_ready.wait()
+
+            class Device:
+                info = DeviceInfo(
+                    model="binary-v2 compatible test device",
+                    protocol="binary-v2",
+                    firmware_version="1.2.3",
+                    serial_number="test-vna",
+                    variant=2,
+                    protocol_version=1,
+                )
+
+                async def initialize(self):
+                    initializing.set()
+                    await init_ready.wait()
+                    if init_fails:
+                        raise TimeoutError("VNA init timed out")
+                    return ""
+
+                async def sweep(self, *, start_hz, stop_hz, points, timeout_s=None):
+                    frequencies = tuple(
+                        start_hz + i * (stop_hz - start_hz) // (points - 1)
+                        for i in range(points)
+                    )
+                    return SweepResult(frequencies, (0j,) * points)
+
+                async def close(self):
+                    pass
+
+            return Device()
+
+        async def cycle(_serial, _result):
+            await stop.wait()
+            module.sweep_running = False
+
+        async def restore(*args):
+            pass
+
+        monkeypatch.setattr(module, "WebSerial", Serial)
+        monkeypatch.setattr(module, "connect_vna", connect)
+        monkeypatch.setattr(module, "restore_settings", restore)
+        monkeypatch.setattr(module, "restore_calibration", restore)
+        monkeypatch.setattr(module, "run_sweep_cycle", cycle)
+        module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+        element("prototype_vna").checked = True
+        task = asyncio.create_task(module.change_vna_connection(None))
+        await identifying.wait()
+        await module.change_vna_connection(None)
+        assert requests == [port]
+        element("prototype_dialog").close.assert_not_called()
+        assert element("prototype_vna").disabled
+        assert element("prototype_short").disabled
+        identity_ready.set()
+        await initializing.wait()
+        element("prototype_dialog").close.assert_not_called()
+        init_ready.set()
+        await task
+        element("prototype_dialog").showModal.assert_not_called()
+        element("prototype_dialog").close.assert_not_called()
+        assert not element("prototype_vna").disabled
+        assert element("prototype_vna").checked
+        assert module.vna_sweep_supported
+        assert module.active_connection_number == 1
+        assert not element("prototype_vna_show_label").hidden
+        assert not element("prototype_short").disabled
+        assert "FW: 1.2.3. SN: test-vna." in element("serial_device_info").innerText
+        assert module.vna_diagnostic_report["support_status"]["protocol_implemented"]
+        assert any(
+            "Untested VNA model" in warning
+            for warning in module.vna_diagnostic_report["warnings"]
+        )
+        assert not element("download_vna_info").disabled
+        if init_fails:
+            assert "VNA init timed out" in element("serial_output").innerText
+            assert not module.sweep_in_progress
+        else:
+            assert module.sweep_running
+            stop.set()
+            await module.sweep_task
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure_stage", ["port_open", "identification"])
+def test_open_port_retries_transient_connection_failure(
+    ui, monkeypatch, failure_stage
+) -> None:
+    module, element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    requests = []
+    serial_instances = []
+    connect_calls = []
+    saved_settings = {}
+
+    class Store:
+        async def loadSetting(self, _name):
+            return ""
+
+        async def saveSetting(self, name, value):
+            saved_settings[name] = value
+
+    class Serial:
+        def __init__(self, _port):
+            self.closed = False
+            serial_instances.append(self)
+
+        async def open(self):
+            if failure_stage == "port_open" and len(serial_instances) == 1:
+                raise OSError("temporary open failure")
+
+        async def close(self):
+            self.closed = True
+
+    class Device:
+        info = DeviceInfo(
+            model="NanoVNA",
+            protocol="text-shell",
+            firmware_version="0.7.1",
+            serial_number=None,
+            model_key="nanovna",
+        )
+
+        async def close(self):
+            pass
+
+    async def request_port():
+        requests.append(port)
+        return port
+
+    async def connect(serial):
+        connect_calls.append(serial)
+        if failure_stage == "identification" and len(connect_calls) == 1:
+            raise TimeoutError("temporary probe timeout")
+        return Device()
+
+    async def restore(*_args):
+        pass
+
+    async def no_wait(_delay):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module, "restore_calibration", restore)
+    monkeypatch.setattr(module, "show_calibration", lambda: None)
+    monkeypatch.setattr(module.asyncio, "sleep", no_wait)
+    module.window.calibrationStore = Store()
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert asyncio.run(module.open_port())
+
+    assert requests == [port]
+    assert len(serial_instances) == 2
+    assert serial_instances[0].closed
+    assert not serial_instances[1].closed
+    assert len(connect_calls) == (1 if failure_stage == "port_open" else 2)
+    assert module.web_serial is serial_instances[1]
+    assert module.vna_device.info.model_key == "nanovna"
+    assert any(
+        "succeeded on attempt 2 of 3" in warning
+        for warning in module.vna_diagnostic_report["warnings"]
+    )
+    assert saved_settings[module.LAST_VNA_PORT_SETTING] == "0483:5740"
+
+
+@pytest.mark.parametrize(
+    ("authorized_port_count", "port_connected", "expected_method"),
+    [
+        (0, True, "user_selected"),
+        (1, True, "previously_authorized"),
+        (2, True, "user_selected"),
+        (1, False, "user_selected"),
+    ],
+)
+def test_open_port_reuses_only_one_matching_authorized_port(
+    ui, monkeypatch, authorized_port_count, port_connected, expected_method
+) -> None:
+    module, _element = ui
+    preferred_port = SimpleNamespace(
+        connected=port_connected,
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x04B4, usbProductId=0x0008)
+    )
+    picker_port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x04B4, usbProductId=0x0008)
+    )
+    authorized_ports = [preferred_port] * authorized_port_count
+    requests = []
+    serial_instances = []
+
+    class Store:
+        async def loadSetting(self, name):
+            assert name == module.LAST_VNA_PORT_SETTING
+            return "04b4:0008"
+
+        async def saveSetting(self, _name, _value):
+            pass
+
+    class Serial:
+        def __init__(self, port):
+            self.port = port
+            serial_instances.append(self)
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            pass
+
+    class Device:
+        info = DeviceInfo(
+            model="NanoVNA-V2",
+            protocol="text-shell",
+            firmware_version="1.2",
+            serial_number="test-vna",
+            model_key="nanovna",
+        )
+
+        async def close(self):
+            pass
+
+    async def get_ports():
+        return authorized_ports
+
+    async def request_port():
+        requests.append(True)
+        return picker_port
+
+    async def connect(_serial):
+        return Device()
+
+    async def restore(*_args):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module, "restore_calibration", restore)
+    monkeypatch.setattr(module, "show_calibration", lambda: None)
+    module.window.calibrationStore = Store()
+    module.window.navigator.serial = SimpleNamespace(
+        getPorts=get_ports, requestPort=request_port
+    )
+
+    asyncio.run(module._preload_previously_used_port())
+    assert asyncio.run(module.open_port())
+
+    expected_port = preferred_port if expected_method == "previously_authorized" else picker_port
+    assert serial_instances[0].port is expected_port
+    assert bool(requests) == (expected_method == "user_selected")
+    assert (
+        module.vna_diagnostic_report["connection"]["port_selection_method"]
+        == expected_method
+    )
+
+
+def test_open_port_times_out_when_selected_port_never_opens(
+    ui, monkeypatch
+) -> None:
+    module, _element = ui
+    opened_ports = []
+    closed_ports = []
+
+    class Serial:
+        def __init__(self, _port):
+            pass
+
+        async def open(self):
+            opened_ports.append(True)
+            await asyncio.Future()
+
+        async def close(self):
+            closed_ports.append(True)
+
+    async def request_port():
+        return SimpleNamespace(
+            getInfo=lambda: SimpleNamespace(usbVendorId=0x04B4, usbProductId=0x0008)
+        )
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(vna_connection_ui, "CONNECT_PORT_OPEN_TIMEOUT_S", 0.001)
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert not asyncio.run(
+        asyncio.wait_for(module.open_port(), timeout=2)
+    )
+    assert len(opened_ports) == module.MAX_CONNECT_ATTEMPTS
+    assert len(closed_ports) == module.MAX_CONNECT_ATTEMPTS
+
+
+def test_open_port_stops_after_three_transient_failures(ui, monkeypatch) -> None:
+    module, _element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    requests = []
+    serial_instances = []
+    connect_calls = []
+
+    class Serial:
+        def __init__(self, _port):
+            self.closed = False
+            serial_instances.append(self)
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            self.closed = True
+
+    async def request_port():
+        requests.append(port)
+        return port
+
+    async def connect(_serial):
+        connect_calls.append(None)
+        raise TimeoutError("temporary probe timeout")
+
+    async def restore(*_args):
+        pass
+
+    async def no_wait(_delay):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module.asyncio, "sleep", no_wait)
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert not asyncio.run(module.open_port())
+
+    assert requests == [port]
+    assert len(serial_instances) == 3
+    assert all(serial.closed for serial in serial_instances)
+    assert len(connect_calls) == 3
+    assert (
+        "failed after 3 attempts"
+        in module.vna_diagnostic_report["errors"][-1]["message"]
+    )
+
+
+def test_open_port_does_not_retry_an_unsupported_device(ui, monkeypatch) -> None:
+    module, _element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    serial_instances = []
+
+    class Serial:
+        def __init__(self, _port):
+            self.closed = False
+            serial_instances.append(self)
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            self.closed = True
+
+    async def request_port():
+        return port
+
+    async def connect(_serial):
+        raise vna_backend.UnsupportedVnaProtocolError("unknown device")
+
+    async def restore(*_args):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", connect)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    assert not asyncio.run(module.open_port())
+
+    assert len(serial_instances) == 1
+    assert serial_instances[0].closed
+    assert "not supported" in module.vna_diagnostic_report["errors"][-1]["message"]
+
+
+def test_direct_connection_reports_unexpected_errors_and_unlocks_controls(
+    ui, monkeypatch
+) -> None:
+    module, element = ui
+    element("prototype_dialog").showModal = MagicMock()
+
+    async def fail():
+        raise OSError("Device disconnected")
+
+    monkeypatch.setattr(module, "select_serial", fail)
+    element("prototype_vna").checked = True
+    asyncio.run(module.change_vna_connection(None))
+    assert (
+        "VNA connection failed: OSError: Device disconnected"
+        in element("serial_output").innerText
+    )
+    assert not element("prototype_vna").disabled
+    assert not element("prototype_vna").checked
+    assert not module.prototype_dialog_busy
+    assert not element("download_vna_info").disabled
+    assert module.vna_diagnostic_report["errors"][-1]["message"] == (
+        "VNA connection failed: OSError: Device disconnected"
+    )
+    element("prototype_dialog").showModal.assert_not_called()
+
+
+def test_vna_info_button_is_hidden_until_a_connection_attempt(ui) -> None:
+    module, element = ui
+    button = element("download_vna_info")
+
+    module.update_prototype_standard_controls()
+    assert button.hidden
+
+    module._start_vna_diagnostics()
+    assert not button.hidden
+    assert not button.disabled
+
+
+def test_vna_info_download_includes_diagnostics_without_measurement_data(ui) -> None:
+    module, element = ui
+    module._start_vna_diagnostics()
+    module.vna_diagnostic_report["device_identity"] = {
+        "protocol_family": "binary-v2",
+        "variant": 2,
+        "protocol_version": 1,
+        "firmware": "1.2",
+        "serial_number": "1234-5678",
+        "model_key": None,
+    }
+    module.vna_diagnostic_report["support_status"] = {
+        "model_key": None,
+        "model_name": "binary-v2 compatible device (exact model unknown)",
+        "protocol_family": "binary-v2",
+        "protocol_implemented": True,
+        "hardware_tested": False,
+        "exact_model_identified": False,
+    }
+    module._record_vna_diagnostic_error("identification", "example failure")
+    module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
+
+    module.download_vna_info(None)
+
+    module.window.calibrationFiles.save.assert_called_once()
+    data, filename = module.window.calibrationFiles.save.call_args.args
+    report = json.loads(data)
+    assert filename == "magloop_vna HB9ISP VNA info binary_v2"
+    assert report["title"] == "magloop_vna HB9ISP VNA info"
+    assert report["device_identity"]["serial_number"] == "1234-5678"
+    assert report["errors"][0]["message"] == "example failure"
+    assert report["support_status"]["hardware_tested"] is False
+    assert {profile["key"] for profile in report["known_device_profiles"]} >= {
+        "saa2-v2",
+        "v2-plus4",
+        "litevna64",
+        "nanovna",
+        "nanovna-h",
+        "nanovna-h4",
+        "nanovna-f",
+        "nanovna-f-v2",
+        "nanovna-f-v3",
+    }
+    assert "sweeps" not in report
+    assert "calibration" not in report
+    assert "download started" in element("vna_info_status").innerText
+
+
+def test_vna_info_download_keeps_last_200_resonance_scans(ui) -> None:
+    module, _ = ui
+    module._start_vna_diagnostics()
+    module.active_connection_number = 1
+    segments = (SweepSegment(500_000, 500_000, 2), SweepSegment(2_000_000, 1_000_000, 2))
+    for _ in range(201):
+        module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
+    module.record_resonance_scan(
+        ScanState.ZOOM_SCAN, (SweepSegment(30_000_000, 3_000_000, 11),), source="vna"
+    )
+    module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
+
+    module.download_vna_info(None)
+
+    report = json.loads(module.window.calibrationFiles.save.call_args.args[0])
+    history = report["scan_history"]
+    assert len(history) == 200
+    assert history[0] == {
+        "number": 3,
+        "scan": "initial_scan",
+        "source": "vna",
+        "device_id": None,
+        "connection_number": 1,
+        "start_hz": 500_000,
+        "stop_hz": 3_000_000,
+        "points": 4,
+        "segments": 2,
+        "frequencies_hz": [],
+        "s11_raw": [],
+        "s11_processed": None,
+    }
+    assert history[-1] == {
+        "number": 202,
+        "scan": "zoom_scan",
+        "source": "vna",
+        "device_id": None,
+        "connection_number": 1,
+        "start_hz": 30_000_000,
+        "stop_hz": 60_000_000,
+        "points": 11,
+        "segments": 1,
+        "frequencies_hz": [],
+        "s11_raw": [],
+        "s11_processed": None,
+    }
+
+
+def test_resonance_scan_history_records_started_hardware_scan_on_failure(ui) -> None:
+    module, _ = ui
+    module.sol_calibration = object()
+    module.sweep_running = True
+    module.resonance_search = SimpleNamespace(
+        state=ScanState.ZOOM_SCAN,
+        next_segments=lambda: (SweepSegment(30_000_000, 3_000_000, 11),),
+    )
+
+    async def fail(**_kwargs):
+        raise OSError("disconnected")
+
+    with pytest.raises(module.SweepCommunicationError, match="disconnected"):
+        asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=fail), ""))
+
+    assert list(module.scan_history) == [{
+        "number": 1,
+        "scan": "zoom_scan",
+        "source": "vna",
+        "device_id": None,
+        "connection_number": None,
+        "start_hz": 30_000_000,
+        "stop_hz": 60_000_000,
+        "points": 11,
+        "segments": 1,
+        "frequencies_hz": [],
+        "s11_raw": [],
+        "s11_processed": None,
+    }]
+
+
+def test_vna_info_identifies_scans_across_connections_and_demo(ui) -> None:
+    module, _ = ui
+    segments = (SweepSegment(100, 10, 2),)
+    module._start_vna_diagnostics()
+    module.active_connection_number = 1
+    module.device_id = "first-vna"
+    module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
+    module.record_resonance_scan(ScanState.ZOOM_SCAN, segments, source="demo")
+    module._start_vna_diagnostics()
+    module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
+    module.active_connection_number = 2
+    module.device_id = "second-vna"
+    module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
+    module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
+
+    module.download_vna_info(None)
+    report = json.loads(module.window.calibrationFiles.save.call_args.args[0])
+
+    assert report["connection"]["number"] == 2
+    assert [
+        (scan["source"], scan["device_id"], scan["connection_number"])
+        for scan in report["scan_history"]
+    ] == [
+        ("vna", "first-vna", 1),
+        ("demo", None, None),
+        ("vna", "first-vna", 1),
+        ("vna", "second-vna", 2),
+    ]
+
+
+def test_vna_info_includes_real_raw_and_calibrated_scan_values(ui) -> None:
+    module, _ = ui
+    module._start_vna_diagnostics()
+    module.active_connection_number = 1
+    module.device_id = "test-vna"
+    module.sol_calibration = module.SolCalibration(
+        (1_500_000, 60_000_000), (0j, 0j), (0j, 0j), (2 + 0j, 2 + 0j)
+    )
+    module.sweep_running = True
+
+    async def sweep(*, start_hz, stop_hz, points):
+        step = (stop_hz - start_hz) // (points - 1)
+        return SweepResult(
+            frequency_hz=tuple(start_hz + i * step for i in range(points)),
+            s11_raw=(0.4 + 0.2j,) * points,
+        )
+
+    asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=sweep), ""))
+    module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
+    module.download_vna_info(None)
+
+    report = json.loads(module.window.calibrationFiles.save.call_args.args[0])
+    entry = report["scan_history"][0]
+    assert entry["scan"] == "initial_scan"
+    assert (entry["source"], entry["device_id"], entry["connection_number"]) == (
+        "vna", "test-vna", 1
+    )
+    assert len(entry["frequencies_hz"]) == entry["points"] == 111
+    assert entry["frequencies_hz"][0] == entry["start_hz"]
+    assert entry["frequencies_hz"][-1] == entry["stop_hz"]
+    assert entry["s11_raw"] == [[0.4, 0.2]] * 111
+    assert entry["s11_processed"] == [[0.2, 0.1]] * 111
+
+
+def test_vna_info_retains_completed_segments_when_scan_fails(ui) -> None:
+    module, _ = ui
+    module._start_vna_diagnostics()
+    module.sol_calibration = object()
+    module.sweep_running = True
+    module.resonance_search = SimpleNamespace(
+        state=ScanState.INITIAL_SCAN,
+        next_segments=lambda: (SweepSegment(100, 10, 2), SweepSegment(200, 10, 2)),
+    )
+    calls = 0
+
+    async def sweep(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disconnected")
+        return SweepResult((100, 110), (0.25 + 0.5j, -0.5 - 0.25j))
+
+    with pytest.raises(module.SweepCommunicationError, match="disconnected"):
+        asyncio.run(module.run_sweep_cycle(SimpleNamespace(sweep=sweep), ""))
+    module.window.calibrationFiles = SimpleNamespace(save=MagicMock())
+    module.download_vna_info(None)
+    entry = json.loads(module.window.calibrationFiles.save.call_args.args[0])["scan_history"][0]
+
+    assert entry["points"] == 4
+    assert entry["frequencies_hz"] == [100, 110]
+    assert entry["s11_raw"] == [[0.25, 0.5], [-0.5, -0.25]]
+    assert entry["s11_processed"] is None
+
+
+def test_unchecking_connect_finishes_sweep_and_closes_without_port_picker(
+    ui, monkeypatch
+) -> None:
+    module, element = ui
+    order = []
+
+    async def run():
+        reading = asyncio.Event()
+        release = asyncio.Event()
+
+        class Serial:
+            async def close(self):
+                assert not module.sweep_in_progress
+                order.append("close")
+
+        async def init(_serial):
+            return []
+
+        async def segment(_serial, config):
+            reading.set()
+            await release.wait()
+            order.append("segment")
+            return CalibrationMeasurement(
+                tuple(
+                    config.start_hz + i * config.step_hz for i in range(config.points)
+                ),
+                (0j,) * config.points,
+            )
+
+        picker = MagicMock(side_effect=AssertionError("port picker must not open"))
+        module.window.navigator.serial = SimpleNamespace(requestPort=picker)
+        patch_vna_test_backend(monkeypatch, init, segment)
+        module.web_serial = Serial()
+        module.active_connection_number = 1
+        install_binary_v2_test_device(module)
+        module.vna_sweep_supported = True
+        module.calibration_measurements["short"] = CalibrationMeasurement(
+            (1, 3), (0j, 0j)
+        )
+        module.update_prototype_standard_controls()
+        running = asyncio.create_task(module.run_sweep())
+        await reading.wait()
+        module.restart_after_stop = True
+        element("prototype_vna").checked = False
+        disconnect = asyncio.create_task(module.change_vna_connection(None))
+        await asyncio.sleep(0)
+        assert element("prototype_vna").disabled
+        assert not module.sweep_running
+        assert not module.vna_sweep_supported
+        assert not disconnect.done()
+        release.set()
+        await disconnect
+        await running
+        await asyncio.sleep(0)
+        picker.assert_not_called()
+        assert order == ["segment", "close"]
+        assert module.web_serial is None
+        assert module.active_connection_number is None
+        assert not module.sweep_in_progress
+        assert not module.restart_after_stop
+        assert not element("prototype_vna").checked
+        assert not element("prototype_demo").disabled
+        assert element("smith_chart").hidden
+        assert element("serial_output").innerText == "VNA disconnected."
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("with_device", [False, True])
+def test_disconnect_failure_releases_connection_and_reports_error(ui, with_device) -> None:
+    module, element = ui
+
+    class Serial:
+        async def close(self):
+            raise OSError("close failed")
+
+    serial = Serial()
+    module.web_serial = serial
+    if with_device:
+        install_binary_v2_test_device(module)
+    module.vna_sweep_supported = True
+    module.device_id = "lost-device"
+    element("prototype_vna").checked = False
+    asyncio.run(module.change_vna_connection(None))
+    assert module.web_serial is None
+    assert module.vna_device is None
+    assert module.device_id is None
+    assert not module.vna_sweep_supported
+    assert not element("prototype_vna").checked
+    assert not element("prototype_vna").disabled
+    assert not element("prototype_demo").disabled
+    assert not module.prototype_dialog_busy
+    assert (
+        "VNA disconnection failed: OSError: close failed"
+        in element("serial_output").innerText
+    )
+
+
+def test_cancelled_port_picker_keeps_existing_connection_and_measurements(ui) -> None:
+    module, element = ui
+    module._start_vna_diagnostics()
+    module.active_connection_number = 1
+    module.device_id = "existing-vna"
+    existing = SimpleNamespace(close=MagicMock())
+    module.web_serial = existing
+    module.vna_sweep_supported = True
+    module.sweep_running = True
+    previous = CalibrationMeasurement((1, 3), (-1 + 0j,) * 2)
+    module.calibration_measurements["short"] = previous
+
+    async def request_port():
+        module.record_resonance_scan(
+            ScanState.INITIAL_SCAN, (SweepSegment(100, 10, 2),), source="vna"
+        )
+        raise RuntimeError("Selection cancelled")
+
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+    element("prototype_dialog").showModal = MagicMock()
+    asyncio.run(module.open_port())
+    assert module.web_serial is existing
+    assert module.sweep_running
+    assert module.vna_diagnostic_report["connection"]["number"] == 2
+    assert module.scan_history[-1]["connection_number"] == 1
+    assert module.scan_history[-1]["device_id"] == "existing-vna"
+    assert module.calibration_measurements["short"] is previous
+    existing.close.assert_not_called()
+    element("prototype_dialog").close.assert_not_called()
+    element("prototype_dialog").showModal.assert_not_called()
+    assert "Selection cancelled" in element("serial_output").innerText
+    assert not element("prototype_vna").disabled
+
+
+def test_reconnecting_waits_for_the_current_segment_before_closing_the_port(
+    ui, monkeypatch
+) -> None:
+    module, _ = ui
+    order = []
+
+    async def run():
+        reading = asyncio.Event()
+        release = asyncio.Event()
+
+        class OldSerial:
+            async def close(self):
+                assert not module.sweep_in_progress
+                order.append("close")
+
+        class NewSerial:
+            def __init__(self, _port):
+                pass
+
+            async def open(self):
+                order.append("open")
+
+        async def init(_serial):
+            return []
+
+        async def connect(serial):
+            return vna_backend.BinaryV2Device(
+                serial,
+                DeviceInfo(
+                    model="test binary-V2 device",
+                    protocol="binary-v2",
+                    firmware_version="1.2",
+                    serial_number=None,
+                    variant=2,
+                    protocol_version=1,
+                ),
+            )
+
+        async def segment(_serial, config):
+            reading.set()
+            await release.wait()
+            order.append("segment finished")
+            return CalibrationMeasurement(
+                tuple(
+                    config.start_hz + i * config.step_hz for i in range(config.points)
+                ),
+                (0j,) * config.points,
+            )
+
+        async def request_port():
+            assert module.sweep_running
+            order.append("choose")
+            release.set()
+            return SimpleNamespace(getInfo=lambda: SimpleNamespace())
+
+        async def restore(*args):
+            pass
+
+        monkeypatch.setattr(module, "WebSerial", NewSerial)
+        monkeypatch.setattr(module, "connect_vna", connect)
+        patch_vna_test_backend(monkeypatch, init, segment)
+        monkeypatch.setattr(module, "restore_settings", restore)
+        monkeypatch.setattr(module, "restore_calibration", restore)
+        module.web_serial = OldSerial()
+        install_binary_v2_test_device(module)
+        module.vna_sweep_supported = True
+        module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+        running = asyncio.create_task(module.run_sweep())
+        await reading.wait()
+        assert await module.open_port()
+        await running
+
+    asyncio.run(run())
+    assert order == ["choose", "segment finished", "close", "open"]

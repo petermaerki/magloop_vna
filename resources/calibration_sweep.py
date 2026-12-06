@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 SEGMENTS = 10
 POINTS_PER_SEGMENT = 33
 MAX_FIFO_READS = 3
+DISCARDED_FIFO_POINTS = 6
 PROTOCOL_WRITE_DELAY_S = 0.05
 PROTOCOL_SETUP_WRITES = 3
 PROTOCOL_FIFO_READ_WRITES = 1
@@ -173,7 +174,11 @@ async def run_calibration_segment(
     await _write_protocol_command(serial, command)
     await _write_protocol_command(serial, FIFO_PREPARE_COMMAND)
     await _write_protocol_command(serial, FIFO_START_COMMAND)
-    # The sweep settings stay fixed after the FIFO clear, so batches can be merged by index.
+    # After a sweep change the FIFO can contain old values with new indexes.
+    # Discard six records, then recover every index without reconfiguring.
+    # See saa2_20261206_beobachtung.md for measurements and limitations.
+    await _write_protocol_command(serial, bytes((0x18, 0x30, DISCARDED_FIFO_POINTS)))
+    await serial.read_exactly(DISCARDED_FIFO_POINTS * SWEEP_DATAPOINT_SIZE, timeout=timeout_s)
     seen: dict[int, SweepDatapoint] = {}
     observed_invalid_indices: set[int] = set()
     missing: list[int] = list(range(points))

@@ -182,9 +182,9 @@ class BinaryV2Device:
 
         per_read_timeout = self._read_timeout(points, timeout_s)
         total_timeout = (
-            per_read_timeout * MAX_FIFO_READS
+            per_read_timeout * (MAX_FIFO_READS + 1)
             + PROTOCOL_WRITE_DELAY_S
-            * (PROTOCOL_SETUP_WRITES + PROTOCOL_FIFO_READ_WRITES * MAX_FIFO_READS)
+            * (PROTOCOL_SETUP_WRITES + PROTOCOL_FIFO_READ_WRITES * (MAX_FIFO_READS + 1))
         )
         step_hz = (stop_hz - start_hz) // (points - 1)
 
