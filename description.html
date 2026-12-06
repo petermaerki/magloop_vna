@@ -10,6 +10,7 @@
 <body>
   <main class="description">
     <h1 class="font-semibold text-xl">magloop_vna description</h1>
+    <img src="./static/pocketknife.png" alt="Illustration of a magnetic loop VNA as a pocketknife" width="500" class="max-w-full">
     <section id="resistance" class="resistance_help_content">
       <h2 class="font-semibold text-lg">Impedance magnitude |Z| (Ohm)</h2>
       <p>The orange bar shows the impedance magnitude at the resonance point of the fitted circle, after the estimated cable-delay correction. Its scale is limited to 40–60 Ω; the displayed number shows the full value.</p>
@@ -43,7 +44,7 @@
     <section id="park_scan">
       <h2 class="font-semibold text-lg">Park scan</h2>
       <p>To park the VNA, disconnect it from the antenna and connect a 50 Ω termination. When the calibrated SWR is below 1.5 at every point of a resonance scan, the VNA enters <code>park_scan</code> and repeatedly measures 11 points from 100 to 110 kHz. If any point has SWR 1.5 or greater, it returns to <code>initial_scan</code> to search for a resonance again. Other well-matched loads can also trigger parking. The calibration must cover the park frequency range.</p>
-      <p>In <code>park_scan</code>, the gray circle in the Smith chart marks the region where SWR is below 1.5.</p>
+      <p>In <code>park_scan</code>, the gray circle in the Smith chart marks the region where SWR is below 1.5. Scanning at this low frequency may reduce VNA interference while receiving.</p>
       <p>Parking does not guarantee interference-free operation and does not protect the VNA from transmitter power. Use a suitable RF switch or disconnect the VNA before transmitting.</p>
     </section>
   </main>
