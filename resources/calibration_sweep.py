@@ -100,6 +100,36 @@ class CalibrationCapture:
             request.set_exception(RuntimeError(message))
 
 
+def logarithmic_segments(
+    start: int, stop: int, segment_count: int, points_per_segment: int
+) -> tuple[SweepSegment, ...]:
+    if not 0 < start < stop < 2**64 or segment_count < 1 or points_per_segment < 2:
+        raise ValueError("Invalid logarithmic sweep grid")
+    ratio = (stop / start) ** (1 / (segment_count * points_per_segment - 1))
+    segments = []
+    for index in range(segment_count):
+        first = round(start * ratio ** (index * points_per_segment))
+        last = round(start * ratio ** (index * points_per_segment + points_per_segment - 1))
+        step = round((last - first) / (points_per_segment - 1))
+        if index == segment_count - 1:
+            first = stop - step * (points_per_segment - 1)
+        segments.append(SweepSegment(first, step, points_per_segment))
+
+    frequencies = tuple(
+        segment.start_hz + segment.step_hz * index
+        for segment in segments
+        for index in range(points_per_segment)
+    )
+    if (
+        frequencies[0] != start
+        or frequencies[-1] != stop
+        or any(segment.start_hz <= 0 or segment.step_hz <= 0 for segment in segments)
+        or any(b <= a for a, b in zip(frequencies, frequencies[1:], strict=False))
+    ):
+        raise IncompleteSweepError("The logarithmic grid cannot be represented without duplicate frequencies")
+    return tuple(segments)
+
+
 def calibration_grid() -> tuple[SweepSegment, ...]:
     values = (F_CALIBRATION_MIN_HZ, F_CALIBRATION_MAX_HZ)
     if any(
@@ -118,34 +148,17 @@ def calibration_grid() -> tuple[SweepSegment, ...]:
     ):
         raise ValueError("Calibration step ratio must be finite and greater than 1")
 
-    ratio = (stop / start) ** (1 / (SEGMENTS * POINTS_PER_SEGMENT - 1))
-    segments = []
-    for index in range(SEGMENTS):
-        first = round(start * ratio ** (index * POINTS_PER_SEGMENT))
-        last = round(start * ratio ** (index * POINTS_PER_SEGMENT + POINTS_PER_SEGMENT - 1))
-        step = round((last - first) / (POINTS_PER_SEGMENT - 1))
-        if index == SEGMENTS - 1:
-            first = stop - step * (POINTS_PER_SEGMENT - 1)
-        segments.append(SweepSegment(first, step))
-
+    segments = logarithmic_segments(start, stop, SEGMENTS, POINTS_PER_SEGMENT)
     frequencies = tuple(
         segment.start_hz + segment.step_hz * index
         for segment in segments
         for index in range(POINTS_PER_SEGMENT)
     )
-    if (
-        frequencies[0] != start
-        or frequencies[-1] != stop
-        or any(segment.start_hz <= 0 or segment.step_hz <= 0 for segment in segments)
-        or any(
-            b <= a or b / a > F_CALIBRATION_STEP
-            for a, b in zip(frequencies, frequencies[1:], strict=False)
-        )
-    ):
+    if any(b / a > F_CALIBRATION_STEP for a, b in zip(frequencies, frequencies[1:], strict=False)):
         raise IncompleteSweepError(
             "The 10 x 33 calibration grid cannot satisfy the configured frequency range and step ratio"
         )
-    return tuple(segments)
+    return segments
 
 
 async def run_calibration_segment(

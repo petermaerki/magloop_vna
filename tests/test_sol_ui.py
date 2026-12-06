@@ -302,14 +302,20 @@ def test_demo_noise_stays_inside_recording(ui, monkeypatch, noise) -> None:
     )
     search = SimpleNamespace(
         state=ScanState.GOOD_SCAN,
+        set_initial_step_ratio=MagicMock(),
+        set_points=MagicMock(),
         next_segments=lambda: (SweepSegment(100, 10, 11),),
         process=MagicMock(return_value=SimpleNamespace(gamma=np.zeros(11))),
     )
     module.resonance_search = search
+    module.settings_ui.step_ratio_initial = 1.05
+    module.settings_ui.good_pts = 30
     monkeypatch.setattr(module.random, "uniform", lambda low, high: noise)
     monkeypatch.setattr(module, "publish_resonance_result", MagicMock())
     monkeypatch.setattr(module, "update_smith_chart", MagicMock())
     module.run_demo_sweep_cycle(source)
+    search.set_initial_step_ratio.assert_called_once_with(1.05)
+    search.set_points.assert_called_once_with(30)
     sampled = source.measure.call_args.args[0]
     assert sampled[0] >= source.f_min_hz
     assert sampled[-1] <= source.f_max_hz

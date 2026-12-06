@@ -14,9 +14,10 @@ _ZOOM_REFINEMENT_FACTOR: int = 4
 _ZOOM_POINTS_PER_BLOADED: int = 5
 GOOD_PTS_MIN: int = 4
 GOOD_PTS_MAX: int = 101
-GOOD_PTS: int = 11  # 30 Gerade zahl ist gut dann hat es ein Punkt bei der Resonanz.
+GOOD_PTS: int = 8  # Ungerade Zahl: Punkt bei der Resonanz.
 DEBUG_SAVE_SEARCH_SVG: bool = False
 MIN_STEP_RATIO: float = 1.0001
+MAX_STEP_RATIO: float = 1.1
 
 _CIRCLE_MIN_PTS: int = 4
 

@@ -161,6 +161,25 @@ def test_good_scan_uses_configured_point_count(monkeypatch, points: int) -> None
     assert search._config.segment_stops == [last]
 
 
+def test_runtime_scan_options_apply_at_next_matching_scan() -> None:
+    search = ResonanceSearch(calibration())
+    search.set_initial_step_ratio(1.1)
+    coarse_points = sum(segment.points for segment in search.next_segments())
+    search._state = ScanState.ZOOM_SCAN
+    previous_ratio = search._step_ratio
+    search.set_initial_step_ratio(constants.MIN_STEP_RATIO)
+    assert search._step_ratio == previous_ratio
+    search._state = ScanState.INITIAL_SCAN
+    fine_points = sum(segment.points for segment in search.next_segments())
+    assert fine_points > coarse_points * 100
+
+    search._state = ScanState.GOOD_SCAN
+    search._f_lo, search._f_hi = 7_000_000, 7_200_000
+    for points in (4, 101):
+        search.set_points(points)
+        assert search.next_segments()[0].points == points
+
+
 def test_good_scan_reports_when_requested_points_cannot_fit() -> None:
     search = ResonanceSearch(calibration())
     search._state = ScanState.GOOD_SCAN

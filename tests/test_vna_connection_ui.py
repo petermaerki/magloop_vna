@@ -594,6 +594,8 @@ def test_resonance_scan_history_records_started_hardware_scan_on_failure(ui) -> 
     module.sweep_running = True
     module.resonance_search = SimpleNamespace(
         state=ScanState.ZOOM_SCAN,
+        set_initial_step_ratio=MagicMock(),
+        set_points=MagicMock(),
         next_segments=lambda: (SweepSegment(30_000_000, 3_000_000, 11),),
     )
 
@@ -719,6 +721,8 @@ def test_vna_info_retains_completed_segments_when_scan_fails(ui) -> None:
     module.sweep_running = True
     module.resonance_search = SimpleNamespace(
         state=ScanState.INITIAL_SCAN,
+        set_initial_step_ratio=MagicMock(),
+        set_points=MagicMock(),
         next_segments=lambda: (SweepSegment(100, 10, 2), SweepSegment(200, 10, 2)),
     )
     calls = 0

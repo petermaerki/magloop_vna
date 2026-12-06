@@ -7,6 +7,8 @@ import math
 from collections.abc import Callable
 from typing import Any
 
+from resources import constants
+
 
 class VnaSettingsUi:
     def __init__(
@@ -22,6 +24,8 @@ class VnaSettingsUi:
         self.revisions: dict[str, int] = {}
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self.errors: dict[str, str] = {}
+        self.step_ratio_initial = constants.STEP_RATIO_INITIAL
+        self.good_pts = constants.GOOD_PTS
 
     def validate(self, name: str, value: str) -> None:
         if not isinstance(value, str):
@@ -33,6 +37,30 @@ class VnaSettingsUi:
             frequency = float(value)
             if not math.isfinite(frequency) or frequency <= 0 or not math.isfinite(frequency * 1e6):
                 raise ValueError("Target resonance must be a positive finite number")
+        elif name == "step_ratio_initial":
+            message = (
+                f"STEP_RATIO_INITIAL must be between {constants.MIN_STEP_RATIO} and {constants.MAX_STEP_RATIO}"
+            )
+            try:
+                ratio = float(value)
+            except ValueError as error:
+                raise ValueError(message) from error
+            if not math.isfinite(ratio) or not constants.MIN_STEP_RATIO <= ratio <= constants.MAX_STEP_RATIO:
+                raise ValueError(message)
+        elif name == "good_pts":
+            message = (
+                f"GOOD_PTS must be a whole number between {constants.GOOD_PTS_MIN} and {constants.GOOD_PTS_MAX}"
+            )
+            try:
+                points = float(value)
+            except ValueError as error:
+                raise ValueError(message) from error
+            if (
+                not math.isfinite(points)
+                or not points.is_integer()
+                or not constants.GOOD_PTS_MIN <= points <= constants.GOOD_PTS_MAX
+            ):
+                raise ValueError(message)
         else:
             raise ValueError(f"Unknown setting: {name}")
 
@@ -45,6 +73,10 @@ class VnaSettingsUi:
             self.document.getElementById("smith_chart").style.width = f"{int(value)}px"
         elif name == "target_resonance":
             self.set_target_resonance(float(value))
+        elif name == "step_ratio_initial":
+            self.step_ratio_initial = float(value)
+        elif name == "good_pts":
+            self.good_pts = int(float(value))
 
     def report_errors(self) -> None:
         self.document.getElementById("settings_storage_status").innerText = " ".join(
@@ -80,8 +112,11 @@ class VnaSettingsUi:
             self.errors.pop(name, None)
         self.report_errors()
 
-    async def restore(self) -> None:
-        for name in ("diagram_width", "target_resonance"):
+    async def restore(
+        self,
+        names: tuple[str, ...] = ("diagram_width", "target_resonance", "step_ratio_initial", "good_pts"),
+    ) -> None:
+        for name in names:
             if self.edits.get(name, 0):
                 continue
             try:

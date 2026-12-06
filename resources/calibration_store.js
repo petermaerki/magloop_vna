@@ -57,7 +57,31 @@
             transaction("readwrite", store => store.put(data, ["settings", name, "value"])),
     };
 
+    function download(data, filename, type) {
+        const url = URL.createObjectURL(new Blob([data], { type }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        try {
+            document.body.appendChild(link);
+            link.click();
+        } finally {
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+        }
+    }
+
     globalThis.calibrationFiles = {
+        suggestS1pName() {
+            const now = new Date();
+            const pad = value => String(value).padStart(2, "0");
+            const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(pad).join("");
+            const time = [now.getHours(), now.getMinutes()].map(pad).join("");
+            return `${date}_${time}_antenna_xy_14_MHz.s1p`;
+        },
+        saveS1p(data, filename) {
+            download(data, filename, "text/plain");
+        },
         save(data, text) {
             const now = new Date();
             const pad = value => String(value).padStart(2, "0");
@@ -67,17 +91,7 @@
                 .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
                 .replace(/\s+/g, "_")
                 .replace(/\.+$/g, "") || "calibration";
-            const url = URL.createObjectURL(new Blob([data], { type: "application/json" }));
-            const link = document.createElement("a");
-            link.href = url;
-            link.download = `${date}_${time}_${description}.json`;
-            try {
-                document.body.appendChild(link);
-                link.click();
-            } finally {
-                link.remove();
-                setTimeout(() => URL.revokeObjectURL(url), 0);
-            }
+            download(data, `${date}_${time}_${description}.json`, "application/json");
         },
     };
 })();

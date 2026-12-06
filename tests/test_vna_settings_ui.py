@@ -1,6 +1,8 @@
 import asyncio
 from types import SimpleNamespace
 
+from resources import constants
+
 from ui_test_support import (
     ui as ui,
 )
@@ -27,6 +29,94 @@ def test_diagram_width_updates_and_rejects_invalid_values(ui) -> None:
         assert element("diagram_width_status").innerText == ""
         assert element("smith_chart").style.width == "500px"
         await module.setting_tasks["diagram_width"]
+
+    asyncio.run(run())
+
+
+def test_scan_options_validate_save_and_restore(ui) -> None:
+    module, element = ui
+    records = {}
+
+    class Store:
+        async def saveSetting(self, name, value):
+            records[name] = value
+
+        async def loadSetting(self, name):
+            return records.get(name, "")
+
+    async def run():
+        module.window.calibrationStore = Store()
+        assert element("step_ratio_initial").value == str(constants.STEP_RATIO_INITIAL)
+        assert element("good_pts").value == str(constants.GOOD_PTS)
+        for name, handler, values, invalid in (
+            ("step_ratio_initial", module.change_step_ratio_initial,
+             ("1.0001", "1.1"), ("", "1.00009", "1.10001", "nan", "inf")),
+            ("good_pts", module.change_good_pts,
+             ("4", "101"), ("", "3", "102", "4.5", "nan", "inf")),
+        ):
+            for value in values:
+                element(name).value = value
+                handler(None)
+                assert element(f"{name}_status").innerText == ""
+            await module.setting_tasks[name]
+            assert records[name] == values[-1]
+            for value in invalid:
+                element(name).value = value
+                handler(None)
+                assert element(f"{name}_status").innerText
+                assert records[name] == values[-1]
+        assert module.settings_ui.step_ratio_initial == 1.1
+        assert module.settings_ui.good_pts == 101
+
+        module.reset_scan_options(None)
+        await asyncio.gather(*module.setting_tasks.values())
+        assert records["step_ratio_initial"] == str(constants.STEP_RATIO_INITIAL)
+        assert records["good_pts"] == str(constants.GOOD_PTS)
+        assert element("step_ratio_initial_status").innerText == ""
+        assert element("good_pts_status").innerText == ""
+        element("step_ratio_initial").value = "1.1"
+        module.change_step_ratio_initial(None)
+        element("good_pts").value = "101"
+        module.change_good_pts(None)
+        await asyncio.gather(*module.setting_tasks.values())
+        module.setting_edits.clear()
+        module.apply_setting("step_ratio_initial", str(constants.STEP_RATIO_INITIAL))
+        module.apply_setting("good_pts", str(constants.GOOD_PTS))
+        await module.restore_settings()
+        assert element("step_ratio_initial").value == "1.1"
+        assert element("good_pts").value == "101"
+        assert module.settings_ui.step_ratio_initial == 1.1
+        assert module.settings_ui.good_pts == 101
+
+    asyncio.run(run())
+
+
+def test_scan_option_edit_during_restore_is_not_overwritten(ui) -> None:
+    module, element = ui
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class Store:
+            async def loadSetting(self, name):
+                started.set()
+                await release.wait()
+                return "1.08"
+
+            async def saveSetting(self, name, value):
+                pass
+
+        module.window.calibrationStore = Store()
+        restoring = asyncio.create_task(module.settings_ui.restore(("step_ratio_initial",)))
+        await started.wait()
+        element("step_ratio_initial").value = "1.05"
+        module.change_step_ratio_initial(None)
+        release.set()
+        await restoring
+        await module.setting_tasks["step_ratio_initial"]
+        assert module.settings_ui.step_ratio_initial == 1.05
+        assert element("step_ratio_initial").value == "1.05"
 
     asyncio.run(run())
 

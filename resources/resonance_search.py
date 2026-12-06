@@ -57,11 +57,23 @@ class ResonanceSearch(scanner.ResonanceScanner):
         )
         self._config: SweepConfig | None = None
         self._frequencies: tuple[int, ...] | None = None
+        self._initial_step_ratio = constants.STEP_RATIO_INITIAL
         bounds = _CalibrationBounds(calibration) if calibration is not None else source
         assert bounds is not None
         super().__init__(bounds, pts=constants.GOOD_PTS)
         if self._f_lo >= self._f_hi:
             raise ValueError("Resonance search range does not overlap the calibration")
+
+    def set_initial_step_ratio(self, value: float) -> None:
+        if not math.isfinite(value) or not constants.MIN_STEP_RATIO <= value <= constants.MAX_STEP_RATIO:
+            raise ValueError(
+                f"Initial step ratio must be between {constants.MIN_STEP_RATIO} and {constants.MAX_STEP_RATIO}"
+            )
+        self._initial_step_ratio = value
+
+    def _reset(self) -> None:
+        super()._reset()
+        self._step_ratio = self._initial_step_ratio
 
     def next_segments(self) -> tuple[SweepSegment, ...]:
         if self.state == scanner.ScanState.INITIAL_SCAN:

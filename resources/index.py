@@ -11,7 +11,7 @@ from typing import Any, Literal
 import numpy as np
 from js import document, window
 from pyscript import when
-from resources import lazyload
+from resources import constants, lazyload
 from resources.calibration_store import (
     STANDARDS,
     decode_calibration_file,
@@ -27,6 +27,12 @@ from resources.calibration_sweep import (
     calibration_grid,
 )
 from resources.default import DIAGRAM_WIDTH_PX, TARGET_RESONANCE_MHZ
+from resources.fine_resolution import (
+    FineScanCancelled,
+    acquire_fine_scan,
+    s1p_filename,
+    validate_fine_calibration,
+)
 from resources.resonance_search import ResonanceSearch
 from resources.smith_chart import smith_chart_svg
 from resources.sol_calibration import SolCalibration, apply_sol, calculate_sol
@@ -89,6 +95,8 @@ previous_port_lookup_ready = False
 demo_previous_text = ""
 demo_previous_visibility = (True, True)
 demo_previous_shown: dict[str, bool] = {}
+fine_scan_active = False
+fine_scan_cancel_requested = False
 
 
 def _set_target_resonance(value: float) -> None:
@@ -260,6 +268,7 @@ def update_prototype_standard_controls() -> None:
     download_button = document.getElementById("download_vna_info")
     download_button.hidden = vna_diagnostic_report is None
     download_button.disabled = vna_diagnostic_report is None
+    document.getElementById("fine_scan_open").disabled = prototype_dialog_busy or connection_in_progress
 
 
 @when("change", "#prototype_demo")
@@ -274,6 +283,8 @@ async def change_demo(event) -> None:
     prototype_dialog_busy = True
     update_prototype_standard_controls()
     try:
+        if settings_restore_task is not None:
+            await settings_restore_task
         if requested and demo_source is None:
             measurements, text = decode_calibration_file(
                 (DEMO_DIR / "demo.json").read_text(encoding="utf-8")
@@ -654,6 +665,8 @@ def set_resonance_measurements(
 
 def schedule_automatic_sweep() -> None:
     global auto_sweep_start_pending, restart_after_stop
+    if fine_scan_active:
+        return
     if sweep_in_progress:
         restart_after_stop = True
     elif not auto_sweep_start_pending:
@@ -664,6 +677,8 @@ def schedule_automatic_sweep() -> None:
 async def start_automatic_sweep() -> None:
     global auto_sweep_start_pending
     auto_sweep_start_pending = False
+    if fine_scan_active:
+        return
     if (
         (sol_calibration is not None or demo_source is not None)
         and document.getElementById("search_resonance").checked
@@ -736,6 +751,39 @@ def change_target_resonance(event) -> None:
     queue_setting_storage(name, value)
     if latest_resonance is not None:
         update_smith_chart()
+
+
+def change_scan_option(name: str) -> None:
+    setting_edits[name] = setting_edits.get(name, 0) + 1
+    value = document.getElementById(name).value
+    try:
+        validate_setting(name, value)
+    except ValueError as error:
+        document.getElementById(f"{name}_status").innerText = str(error)
+        return
+    document.getElementById(f"{name}_status").innerText = ""
+    apply_setting(name, value)
+    queue_setting_storage(name, value)
+
+
+@when("input", "#step_ratio_initial")
+def change_step_ratio_initial(event) -> None:
+    change_scan_option("step_ratio_initial")
+
+
+@when("input", "#good_pts")
+def change_good_pts(event) -> None:
+    change_scan_option("good_pts")
+
+
+@when("click", "#reset_scan_options")
+def reset_scan_options(event) -> None:
+    for name, value in (
+        ("step_ratio_initial", constants.STEP_RATIO_INITIAL),
+        ("good_pts", constants.GOOD_PTS),
+    ):
+        document.getElementById(name).value = str(value)
+        change_scan_option(name)
 
 
 def reset_calibrations() -> None:
@@ -881,6 +929,8 @@ async def _open_port() -> bool:
         )
 
     async def prepare_identification() -> None:
+        if settings_restore_task is not None:
+            await settings_restore_task
         await restore_settings()
         set_serial_button(port)
 
@@ -1139,6 +1189,124 @@ def download_vna_info(event) -> None:
     status.innerText = "VNA info JSON download started."
 
 
+@when("click", "#fine_scan_open")
+def open_fine_scan_dialog(event) -> None:
+    if prototype_dialog_busy or connection_in_progress:
+        return
+    document.getElementById("fine_scan_filename").value = window.calibrationFiles.suggestS1pName()
+    document.getElementById("fine_scan_status").innerText = ""
+    document.getElementById("fine_scan_dialog").showModal()
+
+
+@when("cancel", "#fine_scan_dialog")
+def cancel_fine_scan_dialog(event) -> None:
+    if fine_scan_active:
+        event.preventDefault()
+        request_fine_scan_cancel()
+
+
+@when("click", "#fine_scan_cancel")
+def request_fine_scan_cancel(event=None) -> None:
+    global fine_scan_cancel_requested
+    if fine_scan_active:
+        fine_scan_cancel_requested = True
+        document.getElementById("fine_scan_status").innerText = "Cancelling after the current segment..."
+    else:
+        document.getElementById("fine_scan_dialog").close()
+
+
+def prepare_fine_scan() -> tuple[str, VnaDevice, SolCalibration]:
+    filename = s1p_filename(document.getElementById("fine_scan_filename").value)
+    device = vna_device
+    calibration = sol_calibration
+    if web_serial is None or device is None or not vna_sweep_supported or demo_source is not None:
+        raise ValueError("Connect a supported VNA before starting the fine scan.")
+    if calibration is None:
+        raise ValueError("SOL calibration is required for the fine scan.")
+    validate_fine_calibration(calibration)
+    if calibration_capture.begin_sweep() is not None:
+        raise ValueError("Wait for the current calibration measurement to finish.")
+    return filename, device, calibration
+
+
+async def measure_fine_scan(device: VnaDevice, calibration: SolCalibration) -> str:
+    status = document.getElementById("fine_scan_status")
+    status.innerText = "Pausing the current sweep..."
+    pause_resonance_search()
+    if sweep_task is not None:
+        await sweep_task
+    if fine_scan_cancel_requested:
+        raise FineScanCancelled()
+    if vna_device is not device or web_serial is None or sol_calibration is not calibration:
+        raise RuntimeError("VNA or calibration changed before the fine scan.")
+    await device.initialize()
+    return await acquire_fine_scan(
+        device,
+        calibration,
+        progress=lambda current, total: setattr(
+            status, "innerText", f"Scanning segment {current} of {total}..."
+        ),
+        cancelled=lambda: fine_scan_cancel_requested,
+        connected=lambda: (
+            vna_device is device and web_serial is not None
+            and sol_calibration is calibration
+        ),
+    )
+
+
+@when("click", "#fine_scan_start")
+async def start_fine_scan(event) -> None:
+    global fine_scan_active, fine_scan_cancel_requested, prototype_dialog_busy
+    status = document.getElementById("fine_scan_status")
+    if fine_scan_active or prototype_dialog_busy or connection_in_progress:
+        return
+    try:
+        filename, device, calibration = prepare_fine_scan()
+    except ValueError as error:
+        status.innerText = str(error)
+        return
+    resume = sweep_running or auto_sweep_start_pending or restart_after_stop
+    fine_scan_active = True
+    fine_scan_cancel_requested = False
+    prototype_dialog_busy = True
+    document.getElementById("fine_scan_start").disabled = True
+    document.getElementById("fine_scan_filename").disabled = True
+    update_prototype_standard_controls()
+    safe_to_resume = False
+    try:
+        data = await measure_fine_scan(device, calibration)
+        safe_to_resume = True
+        window.calibrationFiles.saveS1p(data, filename)
+        document.getElementById("fine_scan_dialog").close()
+        set_serial_output(f"Fine-resolution S1P download started: {filename}")
+    except FineScanCancelled:
+        safe_to_resume = True
+        status.innerText = "Fine scan cancelled; no file was downloaded."
+    except Exception as error:
+        message = f"Fine scan failed: {type(error).__name__}: {error}"
+        print(message)
+        _record_vna_diagnostic_error("fine_scan", message)
+        status.innerText = message
+        set_serial_output(message)
+    finally:
+        fine_scan_active = False
+        prototype_dialog_busy = False
+        document.getElementById("fine_scan_start").disabled = False
+        document.getElementById("fine_scan_filename").disabled = False
+        update_prototype_standard_controls()
+        if (
+            resume and safe_to_resume and vna_device is device
+            and web_serial is not None and sol_calibration is calibration
+            and document.getElementById("search_resonance").checked
+        ):
+            schedule_automatic_sweep()
+        elif resume and not safe_to_resume:
+            document.getElementById("search_resonance").checked = False
+            document.getElementById("resonance_status").innerText = (
+                "Resonance sweep stopped after fine scan failure; check the VNA before restarting."
+            )
+
+
 @when("click", "#calibration_file_load")
 def choose_calibration_file(event) -> None:
     document.getElementById("calibration_file_input").click()
@@ -1347,6 +1515,8 @@ def run_demo_sweep_cycle(source: FileDataSource) -> None:
     if resonance_search is None:
         resonance_search = ResonanceSearch(None, source=source)
     search = resonance_search
+    search.set_initial_step_ratio(settings_ui.step_ratio_initial)
+    search.set_points(settings_ui.good_pts)
     segments = search.next_segments()
     frequencies = tuple(
         part.start_hz + i * part.step_hz
@@ -1389,6 +1559,8 @@ async def run_sweep_cycle(vna: VnaDevice) -> None:
             resonance_search = ResonanceSearch(calibration)
             set_resonance_measurements(None)
         search = resonance_search
+        search.set_initial_step_ratio(settings_ui.step_ratio_initial)
+        search.set_points(settings_ui.good_pts)
         segments = search.next_segments()
     frequencies: list[int] = []
     values: list[complex] = []
@@ -1607,6 +1779,18 @@ storage_errors = calibration_storage_ui.errors
 
 apply_setting("diagram_width", str(DIAGRAM_WIDTH_PX))
 apply_setting("target_resonance", str(TARGET_RESONANCE_MHZ))
+apply_setting("step_ratio_initial", str(constants.STEP_RATIO_INITIAL))
+apply_setting("good_pts", str(constants.GOOD_PTS))
+document.getElementById("step_ratio_initial").min = str(constants.MIN_STEP_RATIO)
+document.getElementById("step_ratio_initial").max = str(constants.MAX_STEP_RATIO)
+document.getElementById("good_pts").min = str(constants.GOOD_PTS_MIN)
+document.getElementById("good_pts").max = str(constants.GOOD_PTS_MAX)
+try:
+    settings_restore_task = asyncio.get_running_loop().create_task(
+        settings_ui.restore(("step_ratio_initial", "good_pts"))
+    )
+except RuntimeError:
+    settings_restore_task = None
 main.main()
 
 
