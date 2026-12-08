@@ -40,10 +40,15 @@ def ui(monkeypatch: pytest.MonkeyPatch):
     js.window = SimpleNamespace(navigator=SimpleNamespace())
     pyscript = ModuleType("pyscript")
     pyscript.when = lambda *args: lambda function: function
+    pyodide = ModuleType("pyodide")
+    pyodide_ffi = ModuleType("pyodide.ffi")
+    pyodide_ffi.JsException = type("JsException", (Exception,), {})
     lazyload = ModuleType("resources.lazyload")
     lazyload.load = lambda *args: None
     monkeypatch.setitem(sys.modules, "js", js)
     monkeypatch.setitem(sys.modules, "pyscript", pyscript)
+    monkeypatch.setitem(sys.modules, "pyodide", pyodide)
+    monkeypatch.setitem(sys.modules, "pyodide.ffi", pyodide_ffi)
     monkeypatch.setitem(sys.modules, "resources.lazyload", lazyload)
     monkeypatch.setattr(resources, "lazyload", lazyload, raising=False)
     spec = importlib.util.spec_from_file_location(

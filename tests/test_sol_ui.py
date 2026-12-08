@@ -336,6 +336,36 @@ def test_bar_help_positions_follow_axes_and_hide_without_bars(ui) -> None:
     assert element("tuning_bar_help").hidden
 
 
+def test_bandwidth_help_tracks_labels_and_hides_when_missing(ui) -> None:
+    module, element = ui
+    element("smith_chart").getBoundingClientRect.return_value = SimpleNamespace(
+        left=10, top=20, width=800, height=400
+    )
+    for anchor, right, top in (
+        ("resonance-loaded-bandwidth", 210, 220),
+        ("resonance-bandwidth", 710, 240),
+    ):
+        element(anchor).getBoundingClientRect.return_value = SimpleNamespace(
+            right=right, top=top, width=100, height=40
+        )
+
+    module.update_bar_help_positions()
+    assert element("loaded_bandwidth_help").style.left == "25.0%"
+    assert element("loaded_bandwidth_help").style.top == "50.0%"
+    assert element("intrinsic_bandwidth_help").style.left == "87.5%"
+    assert element("intrinsic_bandwidth_help").style.top == "55.0%"
+    assert not element("loaded_bandwidth_help").hidden
+    assert not element("intrinsic_bandwidth_help").hidden
+
+    module.document.getElementById = lambda name: (
+        None if name in ("resonance-loaded-bandwidth", "resonance-bandwidth")
+        else element(name)
+    )
+    module.update_bar_help_positions()
+    assert element("loaded_bandwidth_help").hidden
+    assert element("intrinsic_bandwidth_help").hidden
+
+
 def test_park_help_focus_restored_only_if_link_remains(ui) -> None:
     module, element = ui
     module.document.activeElement = SimpleNamespace(id="park_scan_help")
@@ -408,6 +438,15 @@ def test_bar_help_links_to_description_sections(monkeypatch) -> None:
         assert links[0]["href"] == f"./description.html#{section}"
         assert links[0]["target"] == "magloop_vna_description"
         assert section in sections
+    for name in ("loaded_bandwidth", "intrinsic_bandwidth"):
+        links = [
+            attrs for tag, attrs in fragment.elements
+            if tag == "a" and attrs.get("id") == f"{name}_help"
+        ]
+        assert len(links) == 1
+        assert links[0]["href"] == f"./description.html#{name}"
+        assert links[0]["target"] == "magloop_vna_description"
+        assert name in sections
     images = [attrs["src"] for tag, attrs in description.elements if tag == "img"]
     assert len(images) == 5
     assert all((root / image).is_file() for image in images)

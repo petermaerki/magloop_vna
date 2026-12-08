@@ -37,8 +37,17 @@
       </figure>
       <p>Adjusting coupling can also change the resonance frequency. Repeat both adjustments until the antenna is tuned.</p>
     </section>
+    <section id="loaded_bandwidth">
+      <h2 class="font-semibold text-lg">Operating bandwidth B<sub>3dB</sub></h2>
+      <p>B<sub>3dB</sub> is the loaded 3 dB operating bandwidth. At either edge of this bandwidth, the power accepted by the antenna is approximately 50% of its peak at resonance, assuming constant incident power and an isolated resonance.</p>
+    </section>
+    <section id="intrinsic_bandwidth">
+      <h2 class="font-semibold text-lg">Intrinsic bandwidth B<sub>int</sub></h2>
+      <p>B<sub>int</sub> is the estimated intrinsic bandwidth: the unloaded bandwidth of the resonant circuit formed by the capacitor and loop conductor. For ideal 50 Ω matching, it is half of B<sub>3dB</sub>; the ratio depends on coupling.</p>
+    </section>
     <section id="frequency">
       <h2 class="font-semibold text-lg">Frequency (MHz)</h2>
+      <p>The measured resonance frequency is displayed in MHz. The copy button copies the displayed frequency as whole Hz to the clipboard.</p>
       <p>The blue bar shows Δf = resonance frequency − target frequency. Its scale extends from −B<sub>int</sub> to +B<sub>int</sub> around the target frequency. The fitted bandwidth B<sub>int</sub> is shown in the SWR diagram. If the resonance frequency is too high and the bar points to the right, increase the tuning capacitance. If the frequency is too low and the bar points to the left, decrease the capacitance.</p>
     </section>
     <section id="park_scan">

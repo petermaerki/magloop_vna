@@ -4,12 +4,14 @@ import random
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import asdict
+from decimal import Decimal
 from itertools import count
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 from js import document, window
+from pyodide.ffi import JsException
 from pyscript import when
 from resources import constants, lazyload
 from resources.calibration_store import (
@@ -78,6 +80,7 @@ latest_measurement: CalibrationMeasurement | None = None
 latest_frequency_range_hz: tuple[int, int] | None = None
 latest_resonance: ScanResult | None = None
 last_good_scan_frequency_hz: float | None = None
+displayed_resonance_hz: int | None = None
 sol_calibration: SolCalibration | None = None
 resonance_search: ResonanceSearch | None = None
 device_id: str | None = None
@@ -539,6 +542,8 @@ def show_calibration() -> None:
     document.getElementById("smith_chart_plot").innerHTML = smith_chart_svg()
     document.getElementById("resistance_bar_help").hidden = True
     document.getElementById("tuning_bar_help").hidden = True
+    document.getElementById("loaded_bandwidth_help").hidden = True
+    document.getElementById("intrinsic_bandwidth_help").hidden = True
     chart.hidden = False
     document.getElementById("calibration_section").hidden = False
 
@@ -546,9 +551,14 @@ def show_calibration() -> None:
 def update_bar_help_positions() -> None:
     chart = document.getElementById("smith_chart")
     bounds = chart.getBoundingClientRect()
-    for name in ("resistance", "tuning"):
-        button = document.getElementById(f"{name}_bar_help")
-        anchor = document.getElementById(f"resonance-{name}-help-anchor")
+    for button_id, anchor_id in (
+        ("resistance_bar_help", "resonance-resistance-help-anchor"),
+        ("tuning_bar_help", "resonance-tuning-help-anchor"),
+        ("loaded_bandwidth_help", "resonance-loaded-bandwidth"),
+        ("intrinsic_bandwidth_help", "resonance-bandwidth"),
+    ):
+        button = document.getElementById(button_id)
+        anchor = document.getElementById(anchor_id)
         if not anchor or not bounds.width or not bounds.height:
             button.hidden = True
             continue
@@ -665,13 +675,44 @@ def update_sol_calibration() -> None:
 def set_resonance_measurements(
     frequency_hz: float | None, bandwidth_hz: float | None = None
 ) -> None:
-    document.getElementById("resonance_found").innerText = (
+    global displayed_resonance_hz
+    displayed = (
         f"{frequency_hz / 1e6:.6f}" if frequency_hz is not None else "-"
     )
+    document.getElementById("resonance_found").innerText = displayed
+    displayed_resonance_hz = (
+        int(Decimal(displayed) * 1_000_000)
+        if frequency_hz is not None and math.isfinite(frequency_hz) and frequency_hz > 0
+        else None
+    )
+    document.getElementById("copy_resonance_frequency").disabled = (
+        displayed_resonance_hz is None
+    )
+    if displayed_resonance_hz is None:
+        document.getElementById("copy_resonance_status").innerText = ""
     document.getElementById("bint_measured").innerText = (
         f"{bandwidth_hz / 1e3:.3f}"
         if frequency_hz is not None and bandwidth_hz is not None else "-"
     )
+
+
+@when("click", "#copy_resonance_frequency")
+async def copy_resonance_frequency(event) -> None:
+    status = document.getElementById("copy_resonance_status")
+    frequency_hz = displayed_resonance_hz
+    if frequency_hz is None:
+        status.innerText = "No measured frequency to copy."
+        return
+    clipboard = getattr(window.navigator, "clipboard", None)
+    if clipboard is None:
+        status.innerText = "Clipboard unavailable; use a secure browser context."
+        return
+    try:
+        await clipboard.writeText(str(frequency_hz))
+    except JsException as error:
+        status.innerText = f"Could not copy frequency: {error}"
+    else:
+        status.innerText = f"Copied {frequency_hz} Hz."
 
 
 def schedule_automatic_sweep() -> None:
@@ -849,6 +890,8 @@ def set_serial_button(port) -> None:
         document.getElementById("smith_chart_plot").innerHTML = ""
         document.getElementById("resistance_bar_help").hidden = True
         document.getElementById("tuning_bar_help").hidden = True
+        document.getElementById("loaded_bandwidth_help").hidden = True
+        document.getElementById("intrinsic_bandwidth_help").hidden = True
         device_info.innerText = ""
         document.getElementById("prototype_vna_show").checked = False
     else:

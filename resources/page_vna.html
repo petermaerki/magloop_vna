@@ -93,9 +93,11 @@
       <label>Resonance target MHz
         <input id="target_resonance" type="number" min="0" step="any" class="w-24 rounded border px-2 text-sm">
       </label>
-      <label>measured
+      <label>measured MHz
         <output id="resonance_found" class="inline-block w-24 rounded border bg-white px-2 text-sm" aria-live="polite">-</output>
       </label>
+      <button id="copy_resonance_frequency" type="button" class="rounded border px-2 text-sm" disabled>copy</button>
+      <span id="copy_resonance_status" class="text-sm" role="status" aria-live="polite"></span>
       <label>Bint kHz
         <output id="bint_measured" class="inline-block w-24 rounded border bg-white px-2 text-sm" aria-live="polite">-</output>
       </label>
@@ -112,6 +114,8 @@
     <div id="smith_chart_plot"></div>
     <a id="resistance_bar_help" class="bar_help" href="./description.html#resistance" target="magloop_vna_description" aria-label="Help for impedance magnitude bar (opens in a separate tab)" hidden>?</a>
     <a id="tuning_bar_help" class="bar_help" href="./description.html#frequency" target="magloop_vna_description" aria-label="Help for frequency bar (opens in a separate tab)" hidden>?</a>
+    <a id="loaded_bandwidth_help" class="bar_help" href="./description.html#loaded_bandwidth" target="magloop_vna_description" aria-label="Help for loaded 3 dB bandwidth (opens in a separate tab)" hidden>?</a>
+    <a id="intrinsic_bandwidth_help" class="bar_help" href="./description.html#intrinsic_bandwidth" target="magloop_vna_description" aria-label="Help for intrinsic bandwidth (opens in a separate tab)" hidden>?</a>
   </div>
 </fieldset>
 <fieldset class="mt-2 min-w-0 rounded border border-gray-300 bg-white px-3 py-1">

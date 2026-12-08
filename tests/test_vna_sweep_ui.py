@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
@@ -16,6 +16,53 @@ from ui_test_support import (
     patch_vna_test_backend,
     ui as ui,
 )
+
+
+@pytest.mark.parametrize(
+    ("frequency_hz", "displayed", "copied"),
+    [(14_123_456.4, "14.123456", "14123456"),
+     (14_123_456.8, "14.123457", "14123457")],
+)
+def test_copy_measured_frequency_as_displayed_whole_hertz(
+    ui, frequency_hz, displayed, copied
+) -> None:
+    module, element = ui
+    clipboard = SimpleNamespace(writeText=AsyncMock())
+    module.window.navigator.clipboard = clipboard
+    module.set_resonance_measurements(frequency_hz)
+
+    assert element("resonance_found").innerText == displayed
+    assert not element("copy_resonance_frequency").disabled
+    asyncio.run(module.copy_resonance_frequency(None))
+    clipboard.writeText.assert_awaited_once_with(copied)
+    assert element("copy_resonance_status").innerText == f"Copied {copied} Hz."
+
+    module.set_resonance_measurements(None)
+    assert element("copy_resonance_frequency").disabled
+    assert element("copy_resonance_status").innerText == ""
+    asyncio.run(module.copy_resonance_frequency(None))
+    assert element("copy_resonance_status").innerText == "No measured frequency to copy."
+    clipboard.writeText.assert_awaited_once()
+
+
+def test_copy_measured_frequency_reports_clipboard_errors(ui) -> None:
+    module, element = ui
+    module.set_resonance_measurements(14_123_456)
+    asyncio.run(module.copy_resonance_frequency(None))
+    assert "Clipboard unavailable" in element("copy_resonance_status").innerText
+
+    module.window.navigator.clipboard = SimpleNamespace(
+        writeText=AsyncMock(side_effect=module.JsException("Permission denied"))
+    )
+    asyncio.run(module.copy_resonance_frequency(None))
+    assert "Permission denied" in element("copy_resonance_status").innerText
+
+
+@pytest.mark.parametrize("frequency", [None, float("nan"), float("inf"), 0])
+def test_copy_measured_frequency_disabled_without_valid_measurement(ui, frequency) -> None:
+    module, element = ui
+    module.set_resonance_measurements(frequency)
+    assert element("copy_resonance_frequency").disabled
 
 
 @pytest.mark.parametrize("clicked_at", [1, 5, 10])
