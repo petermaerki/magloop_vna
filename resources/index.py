@@ -566,7 +566,12 @@ def update_bar_help_positions() -> None:
         if not bar_bounds.width or not bar_bounds.height:
             button.hidden = True
             continue
-        button.style.left = f"{100 * (bar_bounds.right - bounds.left) / bounds.width}%"
+        if button_id == "loaded_bandwidth_help":
+            horizontal_anchor = bar_bounds.left
+            button.style.transform = "translate(0, -100%)"
+        else:
+            horizontal_anchor = bar_bounds.right
+        button.style.left = f"{100 * (horizontal_anchor - bounds.left) / bounds.width}%"
         button.style.top = f"{100 * (bar_bounds.top - bounds.top) / bounds.height}%"
         button.hidden = False
 
@@ -712,7 +717,7 @@ async def copy_resonance_frequency(event) -> None:
     except JsException as error:
         status.innerText = f"Could not copy frequency: {error}"
     else:
-        status.innerText = f"Copied {frequency_hz} Hz."
+        status.innerText = ""
 
 
 def schedule_automatic_sweep() -> None:

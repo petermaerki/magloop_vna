@@ -30,12 +30,13 @@ def test_copy_measured_frequency_as_displayed_whole_hertz(
     clipboard = SimpleNamespace(writeText=AsyncMock())
     module.window.navigator.clipboard = clipboard
     module.set_resonance_measurements(frequency_hz)
+    element("copy_resonance_status").innerText = "Previous error"
 
     assert element("resonance_found").innerText == displayed
     assert not element("copy_resonance_frequency").disabled
     asyncio.run(module.copy_resonance_frequency(None))
     clipboard.writeText.assert_awaited_once_with(copied)
-    assert element("copy_resonance_status").innerText == f"Copied {copied} Hz."
+    assert element("copy_resonance_status").innerText == ""
 
     module.set_resonance_measurements(None)
     assert element("copy_resonance_frequency").disabled

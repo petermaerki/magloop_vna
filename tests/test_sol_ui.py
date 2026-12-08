@@ -346,11 +346,12 @@ def test_bandwidth_help_tracks_labels_and_hides_when_missing(ui) -> None:
         ("resonance-bandwidth", 710, 240),
     ):
         element(anchor).getBoundingClientRect.return_value = SimpleNamespace(
-            right=right, top=top, width=100, height=40
+            left=right - 100, right=right, top=top, width=100, height=40
         )
 
     module.update_bar_help_positions()
-    assert element("loaded_bandwidth_help").style.left == "25.0%"
+    assert element("loaded_bandwidth_help").style.left == "12.5%"
+    assert element("loaded_bandwidth_help").style.transform == "translate(0, -100%)"
     assert element("loaded_bandwidth_help").style.top == "50.0%"
     assert element("intrinsic_bandwidth_help").style.left == "87.5%"
     assert element("intrinsic_bandwidth_help").style.top == "55.0%"
