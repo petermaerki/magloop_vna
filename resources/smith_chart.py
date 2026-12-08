@@ -660,7 +660,14 @@ def smith_chart_svg(
         )
         frequency_difference = f"{(f_res - target_frequency_hz) / 1e6:+.6f}"
         tuning_ax.set_title(f"Δf = {frequency_difference.replace('-', '−')} MHz", fontsize=18)
-        for bar_ax in (impedance_ax, tuning_ax):
+        for name, bar_ax in (("resistance", impedance_ax), ("tuning", tuning_ax)):
+            anchor = Rectangle(
+                (0, 0), 1, 1, transform=bar_ax.transAxes,
+                facecolor="none", edgecolor="none",
+            )
+            anchor.set_gid(f"resonance-{name}-help-anchor")
+            anchor.set_in_layout(False)
+            bar_ax.add_patch(anchor)
             bar_ax.tick_params(axis="x", labelsize=18)
             labels = bar_ax.get_xticklabels()
             if labels:

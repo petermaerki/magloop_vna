@@ -546,17 +546,19 @@ def show_calibration() -> None:
 def update_bar_help_positions() -> None:
     chart = document.getElementById("smith_chart")
     bounds = chart.getBoundingClientRect()
-    for name, bar_id in (
-        ("resistance", "resonance-resistance-bar"),
-        ("tuning", "resonance-tuning-bar"),
-    ):
+    for name in ("resistance", "tuning"):
         button = document.getElementById(f"{name}_bar_help")
-        bar = document.getElementById(bar_id)
-        button.hidden = not bar or bounds.width == 0 or bounds.height == 0
-        if not button.hidden:
-            bar_bounds = bar.getBoundingClientRect()
-            button.style.left = f"{100 * (bar_bounds.right - bounds.left) / bounds.width}%"
-            button.style.top = f"{100 * (bar_bounds.top - bounds.top) / bounds.height}%"
+        anchor = document.getElementById(f"resonance-{name}-help-anchor")
+        if not anchor or not bounds.width or not bounds.height:
+            button.hidden = True
+            continue
+        bar_bounds = anchor.getBoundingClientRect()
+        if not bar_bounds.width or not bar_bounds.height:
+            button.hidden = True
+            continue
+        button.style.left = f"{100 * (bar_bounds.right - bounds.left) / bounds.width}%"
+        button.style.top = f"{100 * (bar_bounds.top - bounds.top) / bounds.height}%"
+        button.hidden = False
 
 
 def update_smith_chart() -> None:

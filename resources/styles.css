@@ -119,7 +119,7 @@ dialog#loading {
 
 .bar_help {
     position: absolute;
-    transform: translateX(-100%);
+    transform: translate(-100%, -100%);
     border: 1px solid #cbd5e1;
     border-radius: 0.25rem;
     background: white;

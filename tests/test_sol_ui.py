@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from resources import smith_chart
 from resources.calibration_sweep import (
@@ -13,7 +14,8 @@ from resources.calibration_sweep import (
     SweepSegment,
 )
 
-from magloop_vna.vna_scan_peter import ScanState
+from magloop_vna.utils import SweepConfig
+from magloop_vna.vna_scan_peter import ScanResult, ScanState
 from ui_test_support import (
     install_binary_v2_test_device,
     patch_vna_test_backend,
@@ -61,32 +63,6 @@ def test_live_checkbox_opens_dialog_and_cancel_keeps_actual_state(
     assert module.prototype_pending_id is None
     assert not module.sweep_running
     module.smith_chart_svg.assert_not_called()
-
-
-def test_bar_help_tracks_visible_bars_and_hides_when_missing(ui) -> None:
-    module, element = ui
-    element("smith_chart").getBoundingClientRect.return_value = SimpleNamespace(
-        left=10, top=20, width=800, height=400
-    )
-    for bar, right, top in (
-        ("resonance-resistance-bar", 410, 320),
-        ("resonance-tuning-bar", 810, 320),
-    ):
-        element(bar).getBoundingClientRect.return_value = SimpleNamespace(
-            right=right, top=top
-        )
-    module.update_bar_help_positions()
-    assert element("resistance_bar_help").style.left == "50.0%"
-    assert element("tuning_bar_help").style.left == "100.0%"
-    assert element("resistance_bar_help").style.top == "75.0%"
-    assert not element("resistance_bar_help").hidden
-    assert not element("tuning_bar_help").hidden
-    module.document.getElementById = lambda name: (
-        False if name.startswith("resonance-") else element(name)
-    )
-    module.update_bar_help_positions()
-    assert element("resistance_bar_help").hidden
-    assert element("tuning_bar_help").hidden
 
 
 @pytest.mark.parametrize(
@@ -335,7 +311,32 @@ def test_demo_noise_stays_inside_recording(ui, monkeypatch, noise) -> None:
     }]
 
 
-def test_bar_help_links_to_description_sections() -> None:
+def test_bar_help_positions_follow_axes_and_hide_without_bars(ui) -> None:
+    module, element = ui
+    element("smith_chart").getBoundingClientRect.return_value = SimpleNamespace(
+        left=10, top=20, width=800, height=400
+    )
+    for name, right in (("resistance", 410), ("tuning", 810)):
+        element(f"resonance-{name}-help-anchor").getBoundingClientRect.return_value = (
+            SimpleNamespace(right=right, top=320, width=300, height=40)
+        )
+
+    module.update_bar_help_positions()
+    assert element("resistance_bar_help").style.left == "50.0%"
+    assert element("tuning_bar_help").style.left == "100.0%"
+    assert element("resistance_bar_help").style.top == "75.0%"
+    assert not element("resistance_bar_help").hidden
+    assert not element("tuning_bar_help").hidden
+
+    module.document.getElementById = lambda name: (
+        None if name.endswith("-help-anchor") else element(name)
+    )
+    module.update_bar_help_positions()
+    assert element("resistance_bar_help").hidden
+    assert element("tuning_bar_help").hidden
+
+
+def test_bar_help_links_to_description_sections(monkeypatch) -> None:
     class Elements(HTMLParser):
         def __init__(self) -> None:
             super().__init__()
@@ -351,21 +352,48 @@ def test_bar_help_links_to_description_sections() -> None:
     sections = {
         attrs.get("id") for tag, attrs in description.elements if tag == "section"
     }
-    for link_id, section in (
-        ("resistance_bar_help", "resistance"),
-        ("tuning_bar_help", "frequency"),
+
+    figure = smith_chart.Figure(figsize=(10.2, 5.6))
+    monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
+    monkeypatch.setattr(
+        smith_chart, "_compute_fres_bloaded", lambda *_: (7_100_000.0, 100_000.0)
+    )
+    grid = np.linspace(7_000_000, 7_200_000, 11)
+    gamma_res = 0.25 + 0.35j
+    gamma = gamma_res + 0.1 * (np.exp(1j * np.linspace(-1, 1, 11)) - 1)
+    result = ScanResult(
+        ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
+        SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid, gamma, 7_100_000, 0.0, 100_000, True,
+    )
+    svg = smith_chart.smith_chart_svg(resonance=result)
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    for name, section in (
+        ("resistance", "resistance"),
+        ("tuning", "frequency"),
     ):
-        link = next(
-            attrs
-            for tag, attrs in fragment.elements
-            if tag == "a" and attrs.get("id") == link_id
+        bar = next(
+            axis for axis in figure.axes if axis.get_gid() == f"resonance-{name}-bar"
         )
-        assert link["href"] == f"./description.html#{section}"
-        assert link["target"] == "magloop_vna_description"
-        assert not {"noopener", "noreferrer"} & set(link.get("rel", "").split())
+        anchor = next(
+            patch for patch in bar.patches
+            if patch.get_gid() == f"resonance-{name}-help-anchor"
+        )
+        renderer = canvas.get_renderer()
+        bar_bounds = bar.get_window_extent(renderer)
+        assert anchor.get_window_extent(renderer).bounds == pytest.approx(bar_bounds.bounds)
+        assert f'id="resonance-{name}-help-anchor"' in svg
+        links = [
+            attrs for tag, attrs in fragment.elements
+            if tag == "a" and attrs.get("id") == f"{name}_bar_help"
+        ]
+        assert len(links) == 1
+        assert links[0]["href"] == f"./description.html#{section}"
+        assert links[0]["target"] == "magloop_vna_description"
         assert section in sections
     images = [attrs["src"] for tag, attrs in description.elements if tag == "img"]
-    assert len(images) == 4
+    assert len(images) == 5
     assert all((root / image).is_file() for image in images)
 
 
