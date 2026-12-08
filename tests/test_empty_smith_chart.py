@@ -1,6 +1,7 @@
 import json
 import math
 import re
+from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
@@ -37,14 +38,27 @@ def test_empty_smith_chart_has_grid_without_measurement_trace() -> None:
     assert "#e63946" not in svg
 
 
-def test_park_scan_shows_swr_limit_area_and_label(monkeypatch) -> None:
+@pytest.mark.parametrize("svg_has_target", [True, False])
+def test_park_scan_shows_swr_limit_area_and_label(monkeypatch, svg_has_target) -> None:
     figure = Figure(figsize=(10.2, 4.6))
+    savefig = figure.savefig
+
+    def save_svg(buffer, **kwargs):
+        savefig(buffer, **kwargs)
+        if not svg_has_target:
+            data = buffer.getvalue().replace(b' target="_blank"', b"")
+            buffer.seek(0)
+            buffer.truncate()
+            buffer.write(data)
+
+    monkeypatch.setattr(figure, "savefig", save_svg)
     monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
     svg = smith_chart_svg(live=(0j, 0.1j), frequencies_hz=(100_000, 110_000), park_scan=True)
 
     smith = figure.axes[0]
     area = next(patch for patch in smith.patches if patch.get_gid() == "park-swr-area")
     label = next(text for text in smith.texts if text.get_gid() == "park-swr-label")
+    help_link = next(text for text in smith.texts if text.get_gid() == "park-swr-help")
     note = next(text for text in smith.texts if text.get_gid() == "park-swr-note")
     assert area.center == (0, 0)
     assert area.radius == pytest.approx((1.5 - 1) / (1.5 + 1))
@@ -58,6 +72,15 @@ def test_park_scan_shows_swr_limit_area_and_label(monkeypatch) -> None:
     canvas = FigureCanvasAgg(figure)
     canvas.draw()
     assert note.get_window_extent().y1 < label.get_window_extent().y0
+    assert help_link.get_text() == "?"
+    assert help_link.get_window_extent().x0 > label.get_window_extent().x1
+    root = ElementTree.fromstring(svg)
+    links = [node for node in root.iter() if node.get("id") == "park_scan_help"]
+    assert len(links) == 1
+    assert links[0].get("{http://www.w3.org/1999/xlink}href") == "./description.html#park_scan"
+    assert links[0].get("target") == "magloop_vna_description"
+    description = (Path(__file__).parents[1] / "description.html").read_text()
+    assert '<section id="park_scan">' in description
     assert 'id="park-swr-area"' in svg and 'id="park-swr-label"' in svg
     assert 'id="park-swr-note"' in svg
     assert 'id="live-s11"' in svg
@@ -68,6 +91,7 @@ def test_park_scan_area_is_absent_by_default() -> None:
     assert 'id="park-swr-area"' not in svg
     assert 'id="park-swr-label"' not in svg
     assert 'id="park-swr-note"' not in svg
+    assert 'id="park_scan_help"' not in svg
 
 
 def test_swr_chart_uses_live_frequencies_and_swr_values(monkeypatch) -> None:

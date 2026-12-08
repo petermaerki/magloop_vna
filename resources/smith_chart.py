@@ -262,6 +262,15 @@ def smith_chart_svg(
             ha="center", va="top", fontsize=18, zorder=3,
         )
         label.set_gid("park-swr-label")
+        help_link = ax.annotate(
+            "?", xy=(1, 0.5), xycoords=label, xytext=(4, 0),
+            textcoords="offset points", ha="left", va="center", fontsize=12,
+            bbox={"boxstyle": "round,pad=0.15", "facecolor": "white",
+                  "edgecolor": "#cbd5e1"},
+            zorder=4,
+        )
+        help_link.set_gid("park-swr-help")
+        help_link.set_url("./description.html#park_scan")
         note = ax.annotate(
             "avoid VNA interference\nwhile receiving",
             xy=(0, -PARK_MAX_REFLECTION - 0.03), xytext=(0, -22),
@@ -693,6 +702,16 @@ def smith_chart_svg(
     svg_buffer = BytesIO()
     fig.savefig(svg_buffer, format="svg", bbox_inches="tight", pad_inches=0.02)
     svg = svg_buffer.getvalue().decode("utf-8")
+    if park_scan:
+        svg, link_count = re.subn(
+            r'<a xlink:href="\./description\.html#park_scan"(?: target="_blank")?>',
+            '<a id="park_scan_help" xlink:href="./description.html#park_scan" '
+            'target="magloop_vna_description" aria-label="Help for park scan '
+            '(opens in a separate tab)" style="pointer-events: bounding-box">',
+            svg,
+        )
+        if link_count != 1:
+            raise ValueError("Could not locate the park scan help link in SVG")
     if resonance is not None:
         svg = _add_model_tooltips(
             svg, ax, swr_ax, center, radius, theta_res, f_res, bloaded, grid, corrected, measured_swr

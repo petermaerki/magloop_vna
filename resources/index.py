@@ -609,8 +609,14 @@ def update_smith_chart() -> None:
                 if not document.getElementById("search_resonance").checked
                 else ""
             )
+    active = document.activeElement
+    park_help_focused = active is not None and active.id == "park_scan_help"
     document.getElementById("smith_chart_plot").innerHTML = svg
     update_bar_help_positions()
+    if park_help_focused:
+        park_help = document.getElementById("park_scan_help")
+        if park_help:
+            park_help.focus()
 
 
 def update_sol_calibration() -> None:

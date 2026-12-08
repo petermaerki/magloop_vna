@@ -36,7 +36,7 @@ def ui(monkeypatch: pytest.MonkeyPatch):
         return elements[name]
 
     js = ModuleType("js")
-    js.document = SimpleNamespace(getElementById=element)
+    js.document = SimpleNamespace(getElementById=element, activeElement=None)
     js.window = SimpleNamespace(navigator=SimpleNamespace())
     pyscript = ModuleType("pyscript")
     pyscript.when = lambda *args: lambda function: function

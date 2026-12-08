@@ -336,6 +336,22 @@ def test_bar_help_positions_follow_axes_and_hide_without_bars(ui) -> None:
     assert element("tuning_bar_help").hidden
 
 
+def test_park_help_focus_restored_only_if_link_remains(ui) -> None:
+    module, element = ui
+    module.document.activeElement = SimpleNamespace(id="park_scan_help")
+    help_link = element("park_scan_help")
+    help_link.focus = MagicMock()
+
+    module.update_smith_chart()
+    help_link.focus.assert_called_once_with()
+
+    module.document.getElementById = lambda name: (
+        None if name == "park_scan_help" else element(name)
+    )
+    module.update_smith_chart()
+    help_link.focus.assert_called_once_with()
+
+
 def test_bar_help_links_to_description_sections(monkeypatch) -> None:
     class Elements(HTMLParser):
         def __init__(self) -> None:
