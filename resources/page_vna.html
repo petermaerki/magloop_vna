@@ -44,24 +44,25 @@
 <dialog id="prototype_dialog" aria-labelledby="prototype_dialog_title">
   <form method="dialog">
     <h2 id="prototype_dialog_title" class="font-semibold">SHORT 0Ω calibration</h2>
-    <img id="prototype_dialog_schematic" class="prototype_dialog_schematic" src="./static/short-reference.png" alt="SHORT calibration reference">
-
-    <p class="mt-1 text-sm">Disconnect the cable from the loop antenna and connect the <span id="prototype_dialog_setup_standard">SHORT</span> calibration standard to the cable instead.</p>
-       <p class="mt-1 text-sm">Sometimes it is not possible to calibrate at the antenna, for example if it is difficult to access on a roof. In that case, calibrate as close to the antenna as possible.</p>
-
-       <div class="prototype_dialog_setups">
-      <figure>
-        <img src="./static/fusspunkt_vna.svg" alt="VNA with calibration plane at the antenna feed point">
-        <figcaption>Calibration plane (green) at the antenna feed point: optimal.</figcaption>
-      </figure>
-      <figure>
-        <img src="./static/kabel_vna.svg" alt="VNA with calibration plane closer to the VNA">
-        <figcaption>Calibration plane (green) closer to the VNA: the cable between the calibration plane and the antenna affects the measurement.</figcaption>
-      </figure>
+    <div id="prototype_dialog_setup">
+      <img id="prototype_dialog_schematic" class="prototype_dialog_schematic" src="./static/short-reference.png" alt="SHORT calibration reference">
+      <p class="mt-1 text-sm">Disconnect the cable from the loop antenna and connect the <span id="prototype_dialog_setup_standard">SHORT</span> calibration standard to the cable instead.</p>
+      <p class="mt-1 text-sm">Sometimes it is not possible to calibrate at the antenna, for example if it is difficult to access on a roof. In that case, calibrate as close to the antenna as possible.</p>
+      <div class="prototype_dialog_setups">
+        <figure>
+          <img src="./static/fusspunkt_vna.svg" alt="VNA with calibration plane at the antenna feed point">
+          <figcaption>Calibration plane (green) at the antenna feed point: optimal.</figcaption>
+        </figure>
+        <figure>
+          <img src="./static/kabel_vna.svg" alt="VNA with calibration plane closer to the VNA">
+          <figcaption>Calibration plane (green) closer to the VNA: the cable between the calibration plane and the antenna affects the measurement.</figcaption>
+        </figure>
+      </div>
     </div>
     <p id="prototype_dialog_error" class="mt-2 text-sm text-red-700" role="alert"></p>
-    <div id="prototype_dialog_wait" class="mt-4 text-center text-2xl" role="status" hidden>
-      <span aria-hidden="true">⌛</span> <span class="text-sm">Please wait</span>
+    <div id="prototype_dialog_wait" class="mt-4 text-center text-2xl" hidden>
+      <span aria-hidden="true">⌛</span> <span id="prototype_dialog_progress" class="text-sm" role="status">Please wait</span>
+      <div id="prototype_dialog_chart"></div>
     </div>
     <div class="mt-4 flex justify-end gap-2">
       <button id="prototype_dialog_cancel" value="cancel" class="rounded border px-3 py-1 text-sm">Cancel</button>
@@ -110,12 +111,14 @@
   </div>
   <div id="settings_storage_status" class="text-sm" aria-live="polite"></div>
 
-  <div id="smith_chart" hidden>
-    <div id="smith_chart_plot"></div>
-    <a id="resistance_bar_help" class="bar_help" href="./description.html#resistance" target="magloop_vna_description" aria-label="Help for impedance magnitude bar (opens in a separate tab)" hidden>?</a>
-    <a id="tuning_bar_help" class="bar_help" href="./description.html#frequency" target="magloop_vna_description" aria-label="Help for frequency bar (opens in a separate tab)" hidden>?</a>
-    <a id="loaded_bandwidth_help" class="bar_help" href="./description.html#loaded_bandwidth" target="magloop_vna_description" aria-label="Help for loaded 3 dB bandwidth (opens in a separate tab)" hidden>?</a>
-    <a id="intrinsic_bandwidth_help" class="bar_help" href="./description.html#intrinsic_bandwidth" target="magloop_vna_description" aria-label="Help for intrinsic bandwidth (opens in a separate tab)" hidden>?</a>
+  <div id="smith_chart_home">
+    <div id="smith_chart" hidden>
+      <div id="smith_chart_plot"></div>
+      <a id="resistance_bar_help" class="bar_help" href="./description.html#resistance" target="magloop_vna_description" aria-label="Help for impedance magnitude bar (opens in a separate tab)" hidden>?</a>
+      <a id="tuning_bar_help" class="bar_help" href="./description.html#frequency" target="magloop_vna_description" aria-label="Help for frequency bar (opens in a separate tab)" hidden>?</a>
+      <a id="loaded_bandwidth_help" class="bar_help" href="./description.html#loaded_bandwidth" target="magloop_vna_description" aria-label="Help for loaded 3 dB bandwidth (opens in a separate tab)" hidden>?</a>
+      <a id="intrinsic_bandwidth_help" class="bar_help" href="./description.html#intrinsic_bandwidth" target="magloop_vna_description" aria-label="Help for intrinsic bandwidth (opens in a separate tab)" hidden>?</a>
+    </div>
   </div>
 </fieldset>
 <fieldset class="mt-2 min-w-0 rounded border border-gray-300 bg-white px-3 py-1">

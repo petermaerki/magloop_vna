@@ -29,6 +29,7 @@ def ui(monkeypatch: pytest.MonkeyPatch):
                 classList=MagicMock(),
                 style=SimpleNamespace(width=""),
                 close=MagicMock(),
+                appendChild=MagicMock(),
                 getBoundingClientRect=MagicMock(
                     return_value=SimpleNamespace(width=0, height=0)
                 ),

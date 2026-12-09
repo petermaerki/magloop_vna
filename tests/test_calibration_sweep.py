@@ -14,13 +14,16 @@ def test_log_grid_has_exact_endpoints_and_maximum_ratio() -> None:
     frequencies = [
         segment.start_hz + segment.step_hz * index
         for segment in segments
-        for index in range(calibration_sweep.POINTS_PER_SEGMENT)
+        for index in range(calibration_sweep.CALIBRATION_POINTS_PER_SEGMENT)
     ]
 
     assert len(segments) == 10
     assert len(frequencies) == 330
     assert (frequencies[0], frequencies[-1]) == (100_000, 100_000_000)
-    assert all(0 < a < b and b / a <= 1.03 for a, b in zip(frequencies, frequencies[1:], strict=False))
+    assert all(
+        0 < a < b and b / a <= 1.03
+        for a, b in zip(frequencies, frequencies[1:], strict=False)
+    )
     assert len({segment.step_hz for segment in segments}) == 10
 
 
@@ -31,8 +34,7 @@ def test_calibration_segments_configure_and_read_actual_frequencies(
     sleep = AsyncMock()
     monkeypatch.setattr(calibration_sweep.asyncio, "sleep", sleep)
     payload = b"".join(
-        pack("<iiiiiihxxxxxx", 100, 0, index, 0, 0, 0, index)
-        for index in range(33)
+        pack("<iiiiiihxxxxxx", 100, 0, index, 0, 0, 0, index) for index in range(33)
     )
     serial.read_exactly.side_effect = [bytes(192), payload] * 10
     segments = calibration_sweep.calibration_grid()
@@ -44,27 +46,32 @@ def test_calibration_segments_configure_and_read_actual_frequencies(
         ]
 
     measurements = asyncio.run(read_all())
-    for index, (segment, measurement) in enumerate(zip(segments, measurements, strict=True)):
+    for index, (segment, measurement) in enumerate(
+        zip(segments, measurements, strict=True)
+    ):
         command = serial.write.await_args_list[index * 5].args[0]
         assert command[:2] == b"\x23\x00"
         assert int.from_bytes(command[2:10], "little") == segment.start_hz
         assert command[10:12] == b"\x23\x10"
         assert int.from_bytes(command[12:20], "little") == segment.step_hz
         assert command[20:] == b"\x21\x20\x21\x00\x21\x22\x01\x00"
-        assert serial.write.await_args_list[index * 5 + 1:index * 5 + 5] == [
-            call(bytes(8)), call(b"\x20\x30\x00"), call(b"\x18\x30\x06"),
-            call(b"\x18\x30\x21")
+        assert serial.write.await_args_list[index * 5 + 1 : index * 5 + 5] == [
+            call(bytes(8)),
+            call(b"\x20\x30\x00"),
+            call(b"\x18\x30\x06"),
+            call(b"\x18\x30\x21"),
         ]
         assert measurement.frequencies_hz == tuple(
             segment.start_hz + segment.step_hz * i for i in range(33)
         )
         assert measurement.s11_raw == tuple(complex(i / 100) for i in range(33))
-    assert serial.read_exactly.await_args_list == [
-        call(192, timeout=30), call(1056, timeout=30)
-    ] * 10
-    assert sleep.await_args_list == [
-        call(calibration_sweep.PROTOCOL_WRITE_DELAY_S)
-    ] * 50
+    assert (
+        serial.read_exactly.await_args_list
+        == [call(192, timeout=30), call(1056, timeout=30)] * 10
+    )
+    assert (
+        sleep.await_args_list == [call(calibration_sweep.PROTOCOL_WRITE_DELAY_S)] * 50
+    )
 
 
 def test_segment_accumulates_valid_indexes_across_fifo_reads(
@@ -95,7 +102,10 @@ def test_segment_accumulates_valid_indexes_across_fifo_reads(
         call(b"\x18\x30\x04"),
     ]
     assert serial.write.await_args_list == expected_attempt
-    assert serial.read_exactly.await_args_list == [call(192, timeout=30)] + [call(128, timeout=30)] * 2
+    assert (
+        serial.read_exactly.await_args_list
+        == [call(192, timeout=30)] + [call(128, timeout=30)] * 2
+    )
     assert sleep.await_args_list == [
         *([call(calibration_sweep.PROTOCOL_WRITE_DELAY_S)] * 5),
         call(calibration_sweep.PROTOCOL_WRITE_DELAY_S),
@@ -105,8 +115,7 @@ def test_segment_accumulates_valid_indexes_across_fifo_reads(
 def test_segment_returns_after_one_complete_sweep() -> None:
     serial = create_autospec(WebSerial, instance=True)
     payload = b"".join(
-        pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i)
-        for i in (2, 3, 0, 1)
+        pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in (2, 3, 0, 1)
     )
     serial.read_exactly.side_effect = [bytes(192), payload]
 
@@ -123,14 +132,8 @@ def test_segment_returns_after_one_complete_sweep() -> None:
 def test_segment_skips_invalid_indexes_while_collecting() -> None:
     serial = create_autospec(WebSerial, instance=True)
     serial.read_exactly.side_effect = [bytes(192)] + [
-        b"".join(
-            pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i)
-            for i in (99, 0, 1, 2)
-        ),
-        b"".join(
-            pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i)
-            for i in (3, 0, 1, 2)
-        ),
+        b"".join(pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in (99, 0, 1, 2)),
+        b"".join(pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in (3, 0, 1, 2)),
     ]
 
     measurement = asyncio.run(
@@ -141,15 +144,15 @@ def test_segment_skips_invalid_indexes_while_collecting() -> None:
 
     assert measurement.frequencies_hz == (1_000_000, 1_010_000, 1_020_000, 1_030_000)
     assert serial.read_exactly.await_count == 3
-    assert len(serial.write.await_args_list) == calibration_sweep.PROTOCOL_SETUP_WRITES + 3
+    assert (
+        len(serial.write.await_args_list) == calibration_sweep.PROTOCOL_SETUP_WRITES + 3
+    )
 
 
 def test_segment_fails_when_indexes_are_still_missing_after_fifo_reads() -> None:
     serial = create_autospec(WebSerial, instance=True)
     serial.read_exactly.side_effect = [bytes(192)] + [
-        b"".join(
-            pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in indices
-        )
+        b"".join(pack("<iiiiiihxxxxxx", 100, 0, i, 0, 0, 0, i) for i in indices)
         for indices in [(0, 1, 3, 3)] * 3
     ]
 
@@ -161,8 +164,7 @@ def test_segment_fails_when_indexes_are_still_missing_after_fifo_reads() -> None
         )
     assert serial.read_exactly.await_count == 4
     assert len(serial.write.await_args_list) == (
-        calibration_sweep.PROTOCOL_SETUP_WRITES
-        + 4
+        calibration_sweep.PROTOCOL_SETUP_WRITES + 4
     )
 
 
@@ -205,8 +207,10 @@ def test_segment_discards_six_records_and_keeps_following_values() -> None:
         (0.10 + 0.20j, 0.11 + 0.20j, 0.12 + 0.20j, 0.13 + 0.20j)
     )
     assert serial.write.await_args_list[1:] == [
-        call(bytes(8)), call(b"\x20\x30\x00"),
-        call(b"\x18\x30\x06"), call(b"\x18\x30\x04"),
+        call(bytes(8)),
+        call(b"\x20\x30\x00"),
+        call(b"\x18\x30\x06"),
+        call(b"\x18\x30\x04"),
     ]
 
 
@@ -239,7 +243,9 @@ def test_measurement_orders_raw_s11_by_frequency() -> None:
         SweepDatapoint(s11_raw=-1 + 1j, s21_raw=0j, freq_index=0),
     ]
 
-    measurement = calibration_sweep.calibration_measurement(sweep, 1_000_000, 1_000_000, 2)
+    measurement = calibration_sweep.calibration_measurement(
+        sweep, 1_000_000, 1_000_000, 2
+    )
 
     assert measurement.frequencies_hz == (1_000_000, 2_000_000)
     assert measurement.s11_raw == (-1 + 1j, 2 + 3j)
@@ -249,7 +255,9 @@ def test_measurement_rejects_duplicate_frequency() -> None:
     point = SweepDatapoint(s11_raw=1 + 0j, s21_raw=0j, freq_index=0)
 
     with pytest.raises(ValueError, match="every calibration frequency"):
-        calibration_sweep.calibration_measurement([point, point], 1_000_000, 1_000_000, 2)
+        calibration_sweep.calibration_measurement(
+            [point, point], 1_000_000, 1_000_000, 2
+        )
 
 
 def test_capture_waits_for_sweep_started_after_request() -> None:

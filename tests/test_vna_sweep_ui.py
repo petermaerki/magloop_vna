@@ -78,6 +78,9 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
     saved_during_partial = []
     saved_task = None
     update_chart = module.update_smith_chart
+    segments = module.calibration_grid()
+    segment_count = len(segments)
+    points = segments[0].points
 
     async def init(_serial):
         return []
@@ -90,8 +93,8 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
             await asyncio.sleep(0)
         value = -0.8 if len(order) <= clicked_at else -0.7
         return CalibrationMeasurement(
-            tuple(config.start_hz + i * config.step_hz for i in range(33)),
-            (complex(value),) * 33,
+            tuple(config.start_hz + i * config.step_hz for i in range(config.points)),
+            (complex(value),) * config.points,
         )
 
     def chart():
@@ -108,9 +111,9 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
             and saved_task is None
         ):
             saved_task = asyncio.create_task(module.calibration_save("short"))
-        if saved_task is not None and len(order) < clicked_at + 10:
+        if saved_task is not None and len(order) < clicked_at + segment_count:
             saved_during_partial.append("short" in module.calibration_measurements)
-        if len(order) == clicked_at + 10:
+        if len(order) == clicked_at + segment_count:
             module.sweep_running = False
 
     patch_vna_test_backend(monkeypatch, init, segment)
@@ -124,12 +127,12 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
         await saved_task
 
     asyncio.run(run())
-    assert len(order) == clicked_at + 10
+    assert len(order) == clicked_at + segment_count
     assert order[:clicked_at] == order[clicked_at : clicked_at * 2]
-    assert tuple(order[clicked_at:]) == module.calibration_grid()
+    assert tuple(order[clicked_at:]) == segments
     original_updates = clicked_at - (timing == "during_segment")
-    expected_displayed = list(range(33, 33 * (original_updates + 1), 33)) + list(
-        range(33, 331, 33)
+    expected_displayed = list(range(points, points * (original_updates + 1), points)) + list(
+        range(points, points * (segment_count + 1), points)
     )
     assert displayed[: len(expected_displayed)] == expected_displayed
     assert displayed_ranges[: len(expected_displayed)] == (
@@ -138,10 +141,10 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
     assert saved_during_partial and not any(saved_during_partial)
     measurement = module.calibration_measurements["short"]
     assert measurement == module.latest_measurement
-    assert len(measurement.frequencies_hz) == 330
+    assert len(measurement.frequencies_hz) == sum(segment.points for segment in segments)
     assert measurement.frequencies_hz[0] == 100_000
     assert measurement.frequencies_hz[-1] == 100_000_000
-    assert measurement.s11_raw == (-0.7 + 0j,) * 330
+    assert measurement.s11_raw == (-0.7 + 0j,) * len(measurement.frequencies_hz)
     assert element("prototype_short").checked
     assert not element("short_show_label").hidden
 
@@ -214,8 +217,8 @@ def test_stopping_mid_sweep_does_not_save_partial_calibration(
         if count == 3:
             module.sweep_running = False
         return CalibrationMeasurement(
-            tuple(config.start_hz + i * config.step_hz for i in range(33)),
-            (-0.8 + 0j,) * 33,
+            tuple(config.start_hz + i * config.step_hz for i in range(config.points)),
+            (-0.8 + 0j,) * config.points,
         )
 
     patch_vna_test_backend(monkeypatch, init, segment)
@@ -230,7 +233,7 @@ def test_stopping_mid_sweep_does_not_save_partial_calibration(
     asyncio.run(run())
     assert count == 3
     assert "short" not in module.calibration_measurements
-    assert len(module.latest_measurement.frequencies_hz) == 33
+    assert len(module.latest_measurement.frequencies_hz) == module.calibration_grid()[0].points
     assert module.latest_frequency_range_hz == (100_000, 100_000_000)
     module.update_smith_chart()
     assert module.smith_chart_svg.call_args.kwargs["frequency_range_hz"] == (

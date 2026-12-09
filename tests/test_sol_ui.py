@@ -510,6 +510,7 @@ def test_dialog_waits_for_action_and_only_closes_on_success(
     module, element = ui
     dialog = element("prototype_dialog")
     module.prototype_pending_id = f"prototype_{name}"
+    element("smith_chart").style.width = "750px"
     calls = []
 
     async def run():
@@ -535,6 +536,13 @@ def test_dialog_waits_for_action_and_only_closes_on_success(
         await entered.wait()
         assert module.prototype_dialog_busy
         assert not element("prototype_dialog_wait").hidden
+        assert element("prototype_dialog_setup").hidden
+        element("prototype_dialog_chart").appendChild.assert_called_once_with(
+            element("smith_chart")
+        )
+        assert element("smith_chart").style.width == "100%"
+        dialog.classList.add.assert_called_once_with("calibration-measuring")
+        module.smith_chart_svg.assert_called_once_with()
         assert element("prototype_dialog_ok").disabled
         assert element("prototype_dialog_cancel").disabled
         dialog.close.assert_not_called()
@@ -558,6 +566,12 @@ def test_dialog_waits_for_action_and_only_closes_on_success(
         ) in element("prototype_dialog_error").innerText
     assert not module.prototype_dialog_busy
     assert element("prototype_dialog_wait").hidden
+    assert not element("prototype_dialog_setup").hidden
+    element("smith_chart_home").appendChild.assert_called_once_with(
+        element("smith_chart")
+    )
+    assert element("smith_chart").style.width == "750px"
+    dialog.classList.remove.assert_called_once_with("calibration-measuring")
     assert not element("prototype_dialog_ok").disabled
     assert not element("prototype_dialog_cancel").disabled
     cancel_event = SimpleNamespace(preventDefault=MagicMock())
@@ -597,6 +611,20 @@ def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_f
         assert not element("prototype_dialog_wait").hidden
         element("prototype_dialog").close.assert_not_called()
         observed.append(config)
+        assert element("prototype_dialog_progress").innerText == (
+            f"Please wait, segment {len(observed)} of {len(segments)}"
+        )
+        if len(observed) > 1:
+            assert len(module.latest_measurement.frequencies_hz) == sum(
+                item.points for item in observed[:-1]
+            )
+            assert module.smith_chart_svg.call_args.args[0] == (
+                module.latest_measurement.s11_raw
+            )
+            assert module.smith_chart_svg.call_args.kwargs["resonance"] is None
+            assert module.smith_chart_svg.call_args.kwargs["frequencies_hz"] == (
+                module.latest_measurement.frequencies_hz
+            )
         if fail:
             raise OSError("Serial read failed")
         return CalibrationMeasurement(
@@ -624,6 +652,33 @@ def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_f
         element("prototype_dialog").close.assert_called_once_with("ok")
     assert element("prototype_short").checked
     assert not element("short_show_label").hidden
+
+
+def test_calibration_preview_uses_raw_values_and_restores_correction(ui) -> None:
+    module, element = ui
+    frequencies = (1, 3)
+    module.calibration_measurements.update(
+        short=CalibrationMeasurement(frequencies, (-0.8 + 0j,) * 2),
+        open=CalibrationMeasurement(frequencies, (0.8 + 0j,) * 2),
+        load=CalibrationMeasurement(frequencies, (0j,) * 2),
+    )
+    module.latest_measurement = CalibrationMeasurement(frequencies, (0.4 + 0j,) * 2)
+    module.update_sol_calibration()
+    assert module.smith_chart_svg.call_args.args[0] == pytest.approx((0.5 + 0j,) * 2)
+
+    module.prototype_pending_id = "prototype_short"
+    module.prototype_dialog_busy = True
+    module.latest_resonance = object()
+    module.update_smith_chart()
+    assert module.smith_chart_svg.call_args.args[0] == (0.4 + 0j,) * 2
+    assert module.smith_chart_svg.call_args.kwargs["resonance"] is None
+    assert "raw S11" in element("calibration_status").innerText
+
+    module.prototype_dialog_busy = False
+    module.latest_resonance = None
+    module.update_smith_chart()
+    assert module.smith_chart_svg.call_args.args[0] == pytest.approx((0.5 + 0j,) * 2)
+    assert "live S11 corrected" in element("calibration_status").innerText
 
 
 def test_activation_text_edit_delete_and_remeasure_keep_overlays_raw(ui) -> None:

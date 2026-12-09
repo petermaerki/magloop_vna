@@ -24,8 +24,9 @@ if TYPE_CHECKING:
     from magloop_vna.dataclasses_SAA2 import SweepDatapoint
     from magloop_vna.vna import AsyncSerialTransport
 
-SEGMENTS = 10
-POINTS_PER_SEGMENT = 33
+# 20261208 Peter: Calibration 10 segmente zu je 33 Punkten: das reichte bei weitem nicht. Bei 6m war die Resonanz voellig zackig.
+CALIBRATION_SEGMENTS = 60
+CALIBRATION_POINTS_PER_SEGMENT = 101
 MAX_FIFO_READS = 3
 DISCARDED_FIFO_POINTS = 6
 PROTOCOL_WRITE_DELAY_S = 0.05
@@ -109,7 +110,9 @@ def logarithmic_segments(
     segments = []
     for index in range(segment_count):
         first = round(start * ratio ** (index * points_per_segment))
-        last = round(start * ratio ** (index * points_per_segment + points_per_segment - 1))
+        last = round(
+            start * ratio ** (index * points_per_segment + points_per_segment - 1)
+        )
         step = round((last - first) / (points_per_segment - 1))
         if index == segment_count - 1:
             first = stop - step * (points_per_segment - 1)
@@ -126,7 +129,9 @@ def logarithmic_segments(
         or any(segment.start_hz <= 0 or segment.step_hz <= 0 for segment in segments)
         or any(b <= a for a, b in zip(frequencies, frequencies[1:], strict=False))
     ):
-        raise IncompleteSweepError("The logarithmic grid cannot be represented without duplicate frequencies")
+        raise IncompleteSweepError(
+            "The logarithmic grid cannot be represented without duplicate frequencies"
+        )
     return tuple(segments)
 
 
@@ -148,13 +153,18 @@ def calibration_grid() -> tuple[SweepSegment, ...]:
     ):
         raise ValueError("Calibration step ratio must be finite and greater than 1")
 
-    segments = logarithmic_segments(start, stop, SEGMENTS, POINTS_PER_SEGMENT)
+    segments = logarithmic_segments(
+        start, stop, CALIBRATION_SEGMENTS, CALIBRATION_POINTS_PER_SEGMENT
+    )
     frequencies = tuple(
         segment.start_hz + segment.step_hz * index
         for segment in segments
-        for index in range(POINTS_PER_SEGMENT)
+        for index in range(CALIBRATION_POINTS_PER_SEGMENT)
     )
-    if any(b / a > F_CALIBRATION_STEP for a, b in zip(frequencies, frequencies[1:], strict=False)):
+    if any(
+        b / a > F_CALIBRATION_STEP
+        for a, b in zip(frequencies, frequencies[1:], strict=False)
+    ):
         raise IncompleteSweepError(
             "The 10 x 33 calibration grid cannot satisfy the configured frequency range and step ratio"
         )
@@ -191,7 +201,9 @@ async def run_calibration_segment(
     # Discard six records, then recover every index without reconfiguring.
     # See saa2_20261206_beobachtung.md for measurements and limitations.
     await _write_protocol_command(serial, bytes((0x18, 0x30, DISCARDED_FIFO_POINTS)))
-    await serial.read_exactly(DISCARDED_FIFO_POINTS * SWEEP_DATAPOINT_SIZE, timeout=timeout_s)
+    await serial.read_exactly(
+        DISCARDED_FIFO_POINTS * SWEEP_DATAPOINT_SIZE, timeout=timeout_s
+    )
     seen: dict[int, SweepDatapoint] = {}
     observed_invalid_indices: set[int] = set()
     missing: list[int] = list(range(points))

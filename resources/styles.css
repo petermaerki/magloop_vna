@@ -28,6 +28,10 @@ dialog#loading {
     background: #0f172a14;
 }
 
+#prototype_dialog.calibration-measuring {
+    width: 64rem;
+}
+
 #prototype_dialog_ok:disabled {
     opacity: 0.5;
     cursor: not-allowed;

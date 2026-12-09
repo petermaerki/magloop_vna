@@ -32,11 +32,11 @@ uv pip install -e .[dev]
 # Build the wheel. Repeat after every change in src/
 uv build --wheel
 
-# Serve the repository root
-python -m http.server 8000
+# Serve the repository root on this repo's dedicated port
+.venv/bin/python -m http.server 8001
 ```
 
-Open <http://localhost:8000/> (or <http://localhost:8000/index.html>) in a browser.
+Open <http://localhost:8001/> (or <http://localhost:8001/index.html>) in a browser.
 The first start takes a while as numpy, scipy and matplotlib have to be downloaded.
 Stop the server with `Ctrl-C`.
 

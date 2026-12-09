@@ -448,15 +448,26 @@ async def confirm_prototype_dialog(event) -> None:
         return
     prototype_dialog_busy = True
     waiting = document.getElementById("prototype_dialog_wait")
+    setup = document.getElementById("prototype_dialog_setup")
+    chart = document.getElementById("smith_chart")
+    chart_width = chart.style.width
+    dialog = document.getElementById("prototype_dialog")
     ok_button = document.getElementById("prototype_dialog_ok")
     cancel_button = document.getElementById("prototype_dialog_cancel")
+    document.getElementById("prototype_dialog_progress").innerText = "Please wait"
+    setup.hidden = True
     waiting.hidden = False
+    dialog.classList.add("calibration-measuring")
+    chart.style.width = "100%"
+    document.getElementById("prototype_dialog_chart").appendChild(chart)
     ok_button.disabled = True
     cancel_button.disabled = True
     document.getElementById("prototype_vna").disabled = True
     document.getElementById("prototype_dialog_error").innerText = ""
     update_prototype_standard_controls()
     try:
+        document.getElementById("smith_chart_plot").innerHTML = smith_chart_svg()
+        update_bar_help_positions()
         name = prototype_pending_id.removeprefix("prototype_")
         completed = await calibration_save(name, remeasure=True)
         if completed:
@@ -472,11 +483,16 @@ async def confirm_prototype_dialog(event) -> None:
         document.getElementById("prototype_dialog_error").innerText = message
     finally:
         prototype_dialog_busy = False
+        document.getElementById("smith_chart_home").appendChild(chart)
+        chart.style.width = chart_width
+        dialog.classList.remove("calibration-measuring")
+        setup.hidden = False
         waiting.hidden = True
         ok_button.disabled = False
         cancel_button.disabled = False
         document.getElementById("prototype_vna").disabled = False
         update_prototype_standard_controls()
+        update_smith_chart()
 
 
 def storage_status(text: str) -> None:
@@ -578,13 +594,17 @@ def update_bar_help_positions() -> None:
 
 def update_smith_chart() -> None:
     measurements = demo_measurements if demo_source is not None else calibration_measurements
+    calibrating = prototype_dialog_busy and prototype_pending_id is not None
     selected = {
         name: measurement
         for name, measurement in measurements.items()
         if document.getElementById(f"{name}_show").checked
     }
     live = latest_measurement.s11_raw if latest_measurement is not None else None
-    if demo_source is None and sol_calibration is not None and latest_measurement is not None:
+    if (
+        not calibrating and demo_source is None
+        and sol_calibration is not None and latest_measurement is not None
+    ):
         try:
             live = apply_sol(sol_calibration, latest_measurement)
         except ValueError as e:
@@ -596,17 +616,25 @@ def update_smith_chart() -> None:
             document.getElementById(
                 "calibration_status"
             ).innerText = "SOL calibration active (live S11 corrected)."
+    elif calibrating and sol_calibration is not None:
+        document.getElementById("calibration_status").innerText = (
+            "SOL calibration active (calibration sweep shows raw S11)."
+        )
     frequencies = latest_measurement.frequencies_hz if live is not None else None
-    park_scan = resonance_search is not None and resonance_search.state == ScanState.PARK_SCAN
+    resonance = None if calibrating else latest_resonance
+    park_scan = (
+        not calibrating and resonance_search is not None
+        and resonance_search.state == ScanState.PARK_SCAN
+    )
     try:
         svg = smith_chart_svg(
-            live, selected, frequencies_hz=frequencies, resonance=latest_resonance,
+            live, selected, frequencies_hz=frequencies, resonance=resonance,
             frequency_range_hz=latest_frequency_range_hz,
             park_scan=park_scan,
             target_frequency_hz=target_resonance_mhz * 1e6,
         )
     except ValueError as e:
-        if latest_resonance is None:
+        if resonance is None:
             raise
         document.getElementById("resonance_status").innerText = (
             f"Resonance display failed: {e}. Showing measured values."
@@ -1646,6 +1674,10 @@ async def run_sweep_cycle(vna: VnaDevice) -> None:
             return
         if search is not None and index == 0:
             entry = record_resonance_scan(search.state, segments, source="vna")
+        if request is not None and prototype_dialog_busy:
+            document.getElementById("prototype_dialog_progress").innerText = (
+                f"Please wait, segment {index + 1} of {len(segments)}"
+            )
         try:
             part = await vna.sweep(
                 start_hz=segment.start_hz,
