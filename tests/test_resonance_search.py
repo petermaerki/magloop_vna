@@ -1,4 +1,5 @@
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,6 +9,7 @@ from resources.resonance_search import ResonanceSearch
 from resources.sol_calibration import SolCalibration, calculate_sol
 
 from magloop_vna import vna_scan_peter
+from magloop_vna.utils import SweepConfig, parse_s1p
 from magloop_vna.vna_scan_peter import ScanState, _detrended_phase
 
 
@@ -263,6 +265,71 @@ def test_circle_frequency_fit_uses_all_points_not_two_neighbours() -> None:
 
     assert f_res == pytest.approx(7_100_000, abs=1_500)
     assert bloaded == pytest.approx(120_000, abs=1_000)
+
+
+def test_recorded_zoom_accepts_small_reverse_steps_and_reaches_good() -> None:
+    frequencies, gamma = parse_s1p(Path(__file__).parent / "data/zoom_49mhz.s1p")
+    search = ResonanceSearch(calibration())
+    search._state = ScanState.ZOOM_SCAN
+    search._tau_best = 7.749878091527734e-9
+    search._f_lo, search._f_hi = frequencies[0], frequencies[-1]
+    search._scan_is_bloaded_based = True
+    search._bloaded_last = 1_907_363
+    cfg = SweepConfig(1, len(frequencies), [frequencies[0]], [frequencies[-1]], 1.01)
+
+    result = search._step_zoom(cfg, frequencies, gamma)
+
+    assert result.circle_ok
+    assert result.state_after == ScanState.GOOD_SCAN
+    assert result.f_res == pytest.approx(49_599_329, abs=10)
+
+
+def test_circle_rejects_large_reverse_motion_even_with_few_reversals() -> None:
+    frequencies = np.linspace(6_900_000, 7_300_000, 41)
+    phase = np.angle(-0.5 + 0j) + 2 * np.arctan(
+        2 * (frequencies - 7_100_000) / 120_000
+    )
+    gamma = 0.5 + 0.3 * np.exp(1j * phase)
+    gamma[20] = gamma[15]
+    assert vna_scan_peter._resolved_circle(frequencies, gamma, 0.0) is None
+
+
+def test_invalid_zoom_retries_without_expanding_then_restarts(monkeypatch, caplog) -> None:
+    search = ResonanceSearch(calibration())
+    scan(search)
+    original_range = (search._f_lo, search._f_hi)
+    monkeypatch.setattr(
+        vna_scan_peter, "_detect_tracked", lambda *args: (7_100_000.0, False)
+    )
+
+    def reject_bandwidth(*args):
+        raise AssertionError("invalid circle must not determine bandwidth")
+
+    monkeypatch.setattr(vna_scan_peter, "_estimate_bloaded", reject_bandwidth)
+    previous_spacing = None
+    for _ in range(3):
+        result = scan(search)
+        assert result.state_after == ScanState.ZOOM_SCAN
+        assert (search._f_lo, search._f_hi) == original_range
+        spacing = result.grid[1] - result.grid[0]
+        if previous_spacing is not None:
+            assert spacing < previous_spacing
+        previous_spacing = spacing
+    result = scan(search)
+    assert result.state_after == ScanState.INITIAL_SCAN
+    assert "restarted" in caplog.text
+
+
+def test_valid_zoom_resets_invalid_retry_count(monkeypatch) -> None:
+    search = ResonanceSearch(calibration())
+    scan(search)
+    detections = iter([(7_100_000.0, False)] * 3 + [(7_100_000.0, True)]
+                      + [(7_100_000.0, False)] * 3)
+    monkeypatch.setattr(vna_scan_peter, "_detect_tracked", lambda *args: next(detections))
+    monkeypatch.setattr(vna_scan_peter, "_estimate_bloaded", lambda *args: 200_000.0)
+
+    for _ in range(7):
+        assert scan(search).state_after == ScanState.ZOOM_SCAN
 
 
 @pytest.mark.parametrize("coupling", [0.25, 1.0, 3.0])

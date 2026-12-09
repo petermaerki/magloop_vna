@@ -11,7 +11,8 @@ dialog#loading {
     padding: 1rem 2rem;
 }
 
-#prototype_dialog {
+#prototype_dialog,
+#fine_scan_dialog {
     margin: auto;
     width: 30rem;
     max-width: calc(100% - 2rem);
@@ -24,11 +25,13 @@ dialog#loading {
     color: inherit;
 }
 
-#prototype_dialog::backdrop {
+#prototype_dialog::backdrop,
+#fine_scan_dialog::backdrop {
     background: #0f172a14;
 }
 
-#prototype_dialog.calibration-measuring {
+#prototype_dialog.calibration-measuring,
+#fine_scan_dialog.fine-scan-measuring {
     width: 64rem;
 }
 
@@ -115,7 +118,8 @@ dialog#loading {
     position: relative;
 }
 
-#smith_chart svg {
+#smith_chart svg,
+#fine_scan_chart svg {
     display: block;
     width: 100%;
     height: auto;

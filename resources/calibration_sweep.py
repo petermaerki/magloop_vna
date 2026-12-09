@@ -51,6 +51,10 @@ class IncompleteSweepError(ValueError):
     """The FIFO response was complete but did not contain every frequency."""
 
 
+class CalibrationCancelled(Exception):
+    """A calibration measurement was cancelled between segments."""
+
+
 async def _write_protocol_command(
     serial: "AsyncSerialTransport", command: bytes
 ) -> None:
@@ -93,6 +97,12 @@ class CalibrationCapture:
             self._pending = None
             if not request.done():
                 request.set_result(measurement)
+
+    def cancel_sweep(self, request: asyncio.Future[CalibrationMeasurement]) -> None:
+        if request is self._pending:
+            self._pending = None
+            if not request.done():
+                request.set_exception(CalibrationCancelled("Calibration cancelled."))
 
     def fail_pending(self, message: str) -> None:
         request = self._pending

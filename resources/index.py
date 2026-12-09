@@ -22,6 +22,7 @@ from resources.calibration_store import (
     encode_text,
 )
 from resources.calibration_sweep import (
+    CalibrationCancelled,
     CalibrationCapture,
     CalibrationMeasurement,
     IncompleteSweepError,
@@ -35,6 +36,7 @@ from resources.fine_resolution import (
     s1p_filename,
     validate_fine_calibration,
 )
+from resources.overview_scan_s1p import F_START_HZ, F_STOP_HZ
 from resources.resonance_search import ResonanceSearch
 from resources.smith_chart import smith_chart_svg
 from resources.sol_calibration import SolCalibration, apply_sol, calculate_sol
@@ -90,6 +92,7 @@ calibration_text_dirty = False
 pending_calibration_file: dict[str, CalibrationMeasurement] | None = None
 prototype_pending_id: str | None = None
 prototype_dialog_busy = False
+calibration_cancel_requested = False
 calibration_clear_in_progress = False
 connection_in_progress = False
 demo_source: FileDataSource | None = None
@@ -433,12 +436,25 @@ def change_prototype_vna_show(event) -> None:
 @when("cancel", "#prototype_dialog")
 def cancel_prototype_dialog(event) -> None:
     if prototype_dialog_busy:
+        request_calibration_cancel(event)
+
+
+@when("click", "#prototype_dialog_cancel")
+def request_calibration_cancel(event) -> None:
+    global calibration_cancel_requested
+    if prototype_dialog_busy:
         event.preventDefault()
+        calibration_cancel_requested = True
+        document.getElementById("prototype_dialog_cancel").disabled = True
+        document.getElementById("prototype_dialog_progress").innerText = (
+            "Cancelling after the current segment..."
+        )
 
 
 @when("click", "#prototype_dialog_ok")
 async def confirm_prototype_dialog(event) -> None:
-    global prototype_dialog_busy
+    global calibration_cancel_requested, latest_frequency_range_hz, latest_measurement
+    global latest_resonance, prototype_dialog_busy
     if prototype_dialog_busy:
         return
     if prototype_pending_id is None:
@@ -447,6 +463,8 @@ async def confirm_prototype_dialog(event) -> None:
         document.getElementById("prototype_dialog").close("ok")
         return
     prototype_dialog_busy = True
+    calibration_cancel_requested = False
+    previous_chart = (latest_measurement, latest_frequency_range_hz, latest_resonance)
     waiting = document.getElementById("prototype_dialog_wait")
     setup = document.getElementById("prototype_dialog_setup")
     chart = document.getElementById("smith_chart")
@@ -461,7 +479,7 @@ async def confirm_prototype_dialog(event) -> None:
     chart.style.width = "100%"
     document.getElementById("prototype_dialog_chart").appendChild(chart)
     ok_button.disabled = True
-    cancel_button.disabled = True
+    cancel_button.disabled = False
     document.getElementById("prototype_vna").disabled = True
     document.getElementById("prototype_dialog_error").innerText = ""
     update_prototype_standard_controls()
@@ -470,7 +488,9 @@ async def confirm_prototype_dialog(event) -> None:
         update_bar_help_positions()
         name = prototype_pending_id.removeprefix("prototype_")
         completed = await calibration_save(name, remeasure=True)
-        if completed:
+        if calibration_cancel_requested:
+            document.getElementById("prototype_dialog").close("cancel")
+        elif completed:
             document.getElementById("prototype_dialog").close("ok")
         else:
             document.getElementById("prototype_dialog_error").innerText = (
@@ -482,6 +502,9 @@ async def confirm_prototype_dialog(event) -> None:
         set_serial_output(message)
         document.getElementById("prototype_dialog_error").innerText = message
     finally:
+        if calibration_cancel_requested:
+            latest_measurement, latest_frequency_range_hz, latest_resonance = previous_chart
+        calibration_cancel_requested = False
         prototype_dialog_busy = False
         document.getElementById("smith_chart_home").appendChild(chart)
         chart.style.width = chart_width
@@ -1166,6 +1189,9 @@ async def calibration_save(name: str, *, remeasure: bool = False) -> bool:
             return False
         if sweep_task is not None:
             await sweep_task
+    if calibration_cancel_requested:
+        set_serial_output(f"{name.upper()} calibration cancelled.")
+        return False
     try:
         request = calibration_capture.request()
     except RuntimeError as e:
@@ -1179,12 +1205,18 @@ async def calibration_save(name: str, *, remeasure: bool = False) -> bool:
         document.getElementById(f"prototype_{standard}").disabled = True
     try:
         measurement = await request
+    except CalibrationCancelled:
+        set_serial_output(f"{name.upper()} calibration cancelled.")
+        return False
     except RuntimeError as e:
         set_serial_output(f"{name.upper()} measurement failed: {e}")
         return False
     finally:
         update_prototype_standard_controls()
 
+    if calibration_cancel_requested:
+        set_serial_output(f"{name.upper()} calibration cancelled.")
+        return False
     calibration_measurements[name] = measurement
     set_standard_saved(name)
     update_sol_calibration()
@@ -1286,7 +1318,10 @@ def open_fine_scan_dialog(event) -> None:
     )
     document.getElementById("fine_scan_filename").value = window.calibrationFiles.suggestS1pName(frequency)
     document.getElementById("fine_scan_status").innerText = ""
-    document.getElementById("fine_scan_dialog").showModal()
+    document.getElementById("fine_scan_chart").innerHTML = ""
+    dialog = document.getElementById("fine_scan_dialog")
+    dialog.classList.remove("fine-scan-measuring")
+    dialog.showModal()
 
 
 @when("cancel", "#fine_scan_dialog")
@@ -1322,6 +1357,21 @@ def prepare_fine_scan() -> tuple[str, VnaDevice, SolCalibration]:
 
 async def measure_fine_scan(device: VnaDevice, calibration: SolCalibration) -> str:
     status = document.getElementById("fine_scan_status")
+    frequencies: list[int] = []
+    values: list[complex] = []
+
+    def show_segment(
+        current: int, total: int, segment_frequencies: tuple[int, ...],
+        corrected: tuple[complex, ...],
+    ) -> None:
+        frequencies.extend(segment_frequencies)
+        values.extend(corrected)
+        if current == 1 or current % 10 == 0 or current == total:
+            document.getElementById("fine_scan_chart").innerHTML = smith_chart_svg(
+                tuple(values), frequencies_hz=tuple(frequencies),
+                frequency_range_hz=(F_START_HZ, F_STOP_HZ),
+            )
+
     status.innerText = "Pausing the current sweep..."
     pause_resonance_search()
     if sweep_task is not None:
@@ -1334,9 +1384,11 @@ async def measure_fine_scan(device: VnaDevice, calibration: SolCalibration) -> s
     return await acquire_fine_scan(
         device,
         calibration,
-        progress=lambda current, total: setattr(
-            status, "innerText", f"Scanning segment {current} of {total}..."
+        progress=lambda current, total, start_hz: setattr(
+            status, "innerText",
+            f"Scanning segment {current} of {total}: {start_hz / 1e6:.6f} MHz..."
         ),
+        on_segment=show_segment,
         cancelled=lambda: fine_scan_cancel_requested,
         connected=lambda: (
             vna_device is device and web_serial is not None
@@ -1360,6 +1412,8 @@ async def start_fine_scan(event) -> None:
     fine_scan_active = True
     fine_scan_cancel_requested = False
     prototype_dialog_busy = True
+    document.getElementById("fine_scan_chart").innerHTML = ""
+    document.getElementById("fine_scan_dialog").classList.add("fine-scan-measuring")
     document.getElementById("fine_scan_start").disabled = True
     document.getElementById("fine_scan_filename").disabled = True
     update_prototype_standard_controls()
@@ -1607,7 +1661,17 @@ def publish_resonance_result(scan_result: ScanResult) -> None:
     else:
         set_resonance_measurements(None)
     play_resonance_beep(scan_result)
-    document.getElementById("resonance_status").innerText = ""
+    status = document.getElementById("resonance_status")
+    if (
+        scan_result.state_before == ScanState.ZOOM_SCAN
+        and scan_result.state_after == ScanState.INITIAL_SCAN
+    ):
+        status.innerText = "No reliable resonance or circle; restarting search."
+    elif (
+        scan_result.state_after in (ScanState.GOOD_SCAN, ScanState.PARK_SCAN)
+        or not status.innerText.startswith("No reliable resonance or circle;")
+    ):
+        status.innerText = ""
 
 
 def run_demo_sweep_cycle(source: FileDataSource) -> None:
@@ -1641,9 +1705,21 @@ def run_demo_sweep_cycle(source: FileDataSource) -> None:
     update_smith_chart()
 
 
+async def finish_cancelled_calibration(request: asyncio.Future[CalibrationMeasurement]) -> None:
+    global sweep_running
+    calibration_capture.cancel_sweep(request)
+    if sol_calibration is None or not document.getElementById("search_resonance").checked:
+        sweep_running = False
+    # Let the dialog restore its chart before another sweep starts.
+    await asyncio.sleep(0)
+
+
 async def run_sweep_cycle(vna: VnaDevice) -> None:
     global latest_frequency_range_hz, latest_measurement, latest_resonance, resonance_search
     request = calibration_capture.begin_sweep()
+    if request is not None and calibration_cancel_requested:
+        await finish_cancelled_calibration(request)
+        return
     calibration = sol_calibration
     search = None
     if calibration is None or request is not None:
@@ -1676,7 +1752,8 @@ async def run_sweep_cycle(vna: VnaDevice) -> None:
             entry = record_resonance_scan(search.state, segments, source="vna")
         if request is not None and prototype_dialog_busy:
             document.getElementById("prototype_dialog_progress").innerText = (
-                f"Please wait, segment {index + 1} of {len(segments)}"
+                f"Please wait, segment {index + 1} of {len(segments)}: "
+                f"{segment.start_hz / 1e6:.6f} MHz"
             )
         try:
             part = await vna.sweep(
@@ -1689,6 +1766,9 @@ async def run_sweep_cycle(vna: VnaDevice) -> None:
             raise
         except Exception as e:
             raise SweepCommunicationError(f"{type(e).__name__}: {e}") from e
+        if request is not None and calibration_cancel_requested:
+            await finish_cancelled_calibration(request)
+            return
         if entry is not None:
             record_scan_measurement(entry, part.frequency_hz, part.s11_raw)
         if (

@@ -47,8 +47,20 @@ class Device:
 def test_fine_scan_captures_inverse_frequency_segments_and_calibrated_touchstone(tmp_path) -> None:
     device = Device()
     progress = []
+    corrected_segments = []
+    sweep = device.sweep
+
+    async def observed_sweep(*, start_hz, stop_hz, points):
+        assert progress[-1] == (len(device.calls) + 1, 200, start_hz)
+        return await sweep(start_hz=start_hz, stop_hz=stop_hz, points=points)
+
+    device.sweep = observed_sweep
     data = asyncio.run(acquire_fine_scan(
-        device, calibration(), progress=lambda current, total: progress.append((current, total)),
+        device, calibration(),
+        progress=lambda current, total, start_hz: progress.append((current, total, start_hz)),
+        on_segment=lambda current, total, frequencies, values: corrected_segments.append(
+            (current, total, frequencies, values)
+        ),
         cancelled=lambda: False, connected=lambda: True,
     ))
     path = tmp_path / "capture.s1p"
@@ -72,14 +84,23 @@ def test_fine_scan_captures_inverse_frequency_segments_and_calibrated_touchstone
         )
     np.testing.assert_allclose(values, 0.2 + 0.1j)
     assert data.startswith("# HZ S RI R 50\n")
-    assert progress[-1] == (200, 200)
+    assert progress == [
+        (index + 1, 200, segment.start_hz) for index, segment in enumerate(segments)
+    ]
+    assert [segment[0] for segment in corrected_segments] == list(range(1, 201))
+    np.testing.assert_array_equal(
+        np.concatenate([segment[2] for segment in corrected_segments]), frequencies
+    )
+    np.testing.assert_allclose(
+        np.concatenate([segment[3] for segment in corrected_segments]), values
+    )
 
 
 def test_fine_scan_cancels_after_inflight_segment() -> None:
     device = Device()
     with pytest.raises(FineScanCancelled):
         asyncio.run(acquire_fine_scan(
-            device, calibration(), progress=lambda *_: None,
+            device, calibration(), progress=lambda *_: None, on_segment=lambda *_: None,
             cancelled=lambda: bool(device.calls), connected=lambda: True,
         ))
     assert len(device.calls) == 1
@@ -94,7 +115,7 @@ def test_fine_scan_rejects_unexpected_frequency_grid() -> None:
     device.sweep = wrong_grid
     with pytest.raises(ValueError, match="unexpected frequency grid"):
         asyncio.run(acquire_fine_scan(
-            device, calibration(), progress=lambda *_: None,
+            device, calibration(), progress=lambda *_: None, on_segment=lambda *_: None,
             cancelled=lambda: False, connected=lambda: True,
         ))
 
@@ -206,6 +227,15 @@ def test_fine_scan_pauses_and_resumes_running_sweep(ui, monkeypatch) -> None:
     data, filename = module.window.calibrationFiles.saveS1p.call_args.args
     assert filename == "antenna_xy.s1p"
     assert len(data.splitlines()) == 20_201
+    chart_calls = module.smith_chart_svg.call_args_list
+    assert len(chart_calls) == 21
+    for call, count in zip(chart_calls, [1, *range(10, 201, 10)], strict=True):
+        assert len(call.args[0]) == count * 101
+        assert call.args[0] == pytest.approx((0.2 + 0.1j,) * (count * 101))
+        assert len(call.kwargs["frequencies_hz"]) == count * 101
+        assert call.kwargs["frequency_range_hz"] == (1_300_000, 60_000_000)
+    assert element("fine_scan_chart").innerHTML == "<svg/>"
+    element("fine_scan_dialog").classList.add.assert_called_with("fine-scan-measuring")
     schedule.assert_called_once()
     assert element("fine_scan_dialog").close.called
     assert not module.fine_scan_active
@@ -247,6 +277,7 @@ def test_cancelling_inflight_fine_scan_resumes_without_download(ui, monkeypatch)
     module.sweep_running = True
     module.window.calibrationFiles = SimpleNamespace(saveS1p=MagicMock())
     element("fine_scan_filename").value = "antenna.s1p"
+    element("fine_scan_chart").innerHTML = "previous scan"
     schedule = MagicMock()
     monkeypatch.setattr(module, "schedule_automatic_sweep", schedule)
 
@@ -263,6 +294,10 @@ def test_cancelling_inflight_fine_scan_resumes_without_download(ui, monkeypatch)
         device.sweep = delayed_sweep
         task = asyncio.create_task(module.start_fine_scan(None))
         await started.wait()
+        assert element("fine_scan_status").innerText == (
+            "Scanning segment 1 of 200: 1.300000 MHz..."
+        )
+        assert element("fine_scan_chart").innerHTML == ""
         assert element("fine_scan_start").disabled
         assert element("fine_scan_filename").disabled
         assert not element("fine_scan_cancel").disabled

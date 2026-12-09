@@ -95,6 +95,8 @@ debug_save_search_svg: bool = False
 MIN_STEP_RATIO: float = 1.0001
 
 _CIRCLE_MIN_PTS: int = 4
+_CIRCLE_MAX_REVERSE_FRACTION: float = 0.02
+_ZOOM_MAX_INVALID_SCANS: int = 4
 
 _ARC_DEG: float = 270.0
 _ARC_TAN: float = math.tan(math.radians(_ARC_DEG / 2) / 2)   # tan(67.5°) ≈ 2.414
@@ -314,11 +316,12 @@ def _resolved_circle(
     residual = np.sqrt(np.mean((np.abs(gamma - center) - radius) ** 2))
     angles = np.unwrap(np.angle(gamma - center))
     steps = np.diff(angles)
+    forward = float(np.sum(steps[steps > 0]))
+    backward = float(-np.sum(steps[steps < 0]))
     if (
         residual > 0.05 * radius
         or np.ptp(angles) < 2.0
-        or min(np.count_nonzero(steps > 0), np.count_nonzero(steps < 0))
-        > len(steps) * 0.1
+        or min(forward, backward) > _CIRCLE_MAX_REVERSE_FRACTION * max(forward, backward)
     ):
         return None
     try:
@@ -500,7 +503,7 @@ class ResonanceScanner:
 
         bloaded_est = (
             _estimate_bloaded(grid, gamma, self._tau_best)
-            if self._f_res is not None and self._tau_best is not None
+            if circle_ok and self._f_res is not None and self._tau_best is not None
             else None
         )
 
@@ -516,14 +519,31 @@ class ResonanceScanner:
             # resonance_lost
             self._state = ScanState.INITIAL_SCAN
             self._reset()
+        elif not circle_ok or bloaded_est is None:
+            self._invalid_zoom_scans += 1
+            if self._invalid_zoom_scans >= _ZOOM_MAX_INVALID_SCANS:
+                logger.warning(
+                    "Resonance search restarted: no reliable circle after %d zoom scans",
+                    self._invalid_zoom_scans,
+                )
+                self._state = ScanState.INITIAL_SCAN
+                self._reset()
+            else:
+                # Refine the same window without the bandwidth-based spacing limit.
+                based_on_bandwidth = self._scan_is_bloaded_based
+                self._scan_is_bloaded_based = False
+                self._update_point_spacing()
+                self._scan_is_bloaded_based = based_on_bandwidth
         elif resonance_good:
             # transition to good_scan; keep the loaded-bandwidth window for tracking
+            self._invalid_zoom_scans = 0
             self._state = ScanState.GOOD_SCAN
             if bloaded_est is not None:
                 self._bloaded_last = bloaded_est
             self._narrow_around(self._f_res, self._bloaded_last)
         else:
             # zoom_in: narrow the window (using loaded bandwidth if available)
+            self._invalid_zoom_scans = 0
             if bloaded_est is not None:
                 self._bloaded_last = bloaded_est
             self._narrow_around(self._f_res, bloaded_est)
@@ -623,6 +643,7 @@ class ResonanceScanner:
         self._tau_best: float | None = None
         self._bloaded_last: float | None = None
         self._scan_is_bloaded_based: bool = False
+        self._invalid_zoom_scans: int = 0
         self._zoom_grid_spacing: float | None = None
         self._recent_sweeps: deque[tuple[np.ndarray, np.ndarray]] = deque(
             maxlen=self._avg

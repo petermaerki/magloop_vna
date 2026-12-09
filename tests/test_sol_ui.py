@@ -104,6 +104,25 @@ def test_beep_only_plays_for_enabled_successful_good_scans(ui) -> None:
     beep.play.assert_not_called()
 
 
+def test_search_restart_warning_persists_until_good(ui) -> None:
+    module, element = ui
+    result = SimpleNamespace(
+        state_before=ScanState.ZOOM_SCAN, state_after=ScanState.INITIAL_SCAN,
+        f_res=None, bint_est=None, circle_ok=False, tau_s=None,
+    )
+    module.publish_resonance_result(result)
+    assert "restarting" in element("resonance_status").innerText
+
+    result.state_before, result.state_after = ScanState.INITIAL_SCAN, ScanState.ZOOM_SCAN
+    module.publish_resonance_result(result)
+    assert "restarting" in element("resonance_status").innerText
+
+    result.state_before, result.state_after = ScanState.ZOOM_SCAN, ScanState.GOOD_SCAN
+    result.f_res, result.bint_est, result.circle_ok, result.tau_s = 7_100_000, 20_000, True, 0
+    module.publish_resonance_result(result)
+    assert element("resonance_status").innerText == ""
+
+
 @pytest.mark.parametrize(("frequency", "bandwidth"), [
     (None, 20_000), (float("nan"), 20_000), (10_000_000, None),
     (10_000_000, 0), (10_000_000, float("inf")),
@@ -544,11 +563,8 @@ def test_dialog_waits_for_action_and_only_closes_on_success(
         dialog.classList.add.assert_called_once_with("calibration-measuring")
         module.smith_chart_svg.assert_called_once_with()
         assert element("prototype_dialog_ok").disabled
-        assert element("prototype_dialog_cancel").disabled
+        assert not element("prototype_dialog_cancel").disabled
         dialog.close.assert_not_called()
-        cancel_event = SimpleNamespace(preventDefault=MagicMock())
-        module.cancel_prototype_dialog(cancel_event)
-        cancel_event.preventDefault.assert_called_once()
         await module.confirm_prototype_dialog(None)
         dialog.close.assert_not_called()
         release.set()
@@ -577,6 +593,153 @@ def test_dialog_waits_for_action_and_only_closes_on_success(
     cancel_event = SimpleNamespace(preventDefault=MagicMock())
     module.cancel_prototype_dialog(cancel_event)
     cancel_event.preventDefault.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["button", "escape"])
+@pytest.mark.parametrize("search_enabled", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("cancel_at", [1, 3])
+def test_cancel_calibration_waits_for_current_segment_and_preserves_standard(
+    ui, monkeypatch, method, search_enabled, existing, cancel_at
+) -> None:
+    module, element = ui
+    frequencies = (100_000, 100_000_000)
+    previous = CalibrationMeasurement(frequencies, (-1 + 0j,) * 2)
+    if existing:
+        module.calibration_measurements.update(
+            short=previous,
+            open=CalibrationMeasurement(frequencies, (1 + 0j,) * 2),
+            load=CalibrationMeasurement(frequencies, (0j,) * 2),
+        )
+    element("search_resonance").checked = search_enabled
+    module.update_sol_calibration()
+    previous_live = CalibrationMeasurement((7_000_000, 7_100_000), (0.2j, 0.3j))
+    module.latest_measurement = previous_live
+    module.web_serial = object()
+    install_binary_v2_test_device(module)
+    module.vna_sweep_supported = True
+    module.prototype_pending_id = "prototype_short"
+    queue_storage = MagicMock()
+    monkeypatch.setattr(module, "queue_calibration_storage", queue_storage)
+
+    async def init(_serial):
+        return []
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def segment(_serial, config):
+            calls.append(config)
+            if len(calls) == cancel_at:
+                entered.set()
+                await release.wait()
+            return CalibrationMeasurement(
+                tuple(config.start_hz + i * config.step_hz for i in range(config.points)),
+                (-0.9 + 0j,) * config.points,
+            )
+
+        patch_vna_test_backend(monkeypatch, init, segment)
+        task = asyncio.create_task(module.confirm_prototype_dialog(None))
+        await entered.wait()
+        event = SimpleNamespace(preventDefault=MagicMock())
+        if method == "button":
+            module.request_calibration_cancel(event)
+        else:
+            module.cancel_prototype_dialog(event)
+        event.preventDefault.assert_called_once()
+        assert not task.done()
+        assert "Cancelling" in element("prototype_dialog_progress").innerText
+        release.set()
+        await task
+        module.sweep_running = False
+        if module.sweep_task is not None:
+            await module.sweep_task
+        assert tuple(calls[:cancel_at]) == module.calibration_grid()[:cancel_at]
+        assert len(calls) == cancel_at or calls[cancel_at] != module.calibration_grid()[cancel_at]
+        if not search_enabled or not existing:
+            assert len(calls) == cancel_at
+            assert module.latest_measurement is previous_live
+
+    asyncio.run(run())
+    assert module.calibration_measurements.get("short") is (previous if existing else None)
+    queue_storage.assert_not_called()
+    element("prototype_dialog").close.assert_called_once_with("cancel")
+    assert element("prototype_short").checked == existing
+    assert not module.prototype_dialog_busy
+
+
+def test_cancel_calibration_before_request_does_not_start_capture(ui) -> None:
+    module, element = ui
+    module.web_serial = object()
+    module.vna_sweep_supported = True
+    module.prototype_pending_id = "prototype_short"
+
+    async def run():
+        release = asyncio.Event()
+        module.sweep_task = asyncio.create_task(release.wait())
+        task = asyncio.create_task(module.confirm_prototype_dialog(None))
+        await asyncio.sleep(0)
+        event = SimpleNamespace(preventDefault=MagicMock())
+        module.request_calibration_cancel(event)
+        event.preventDefault.assert_called_once()
+        release.set()
+        await task
+        assert module.calibration_capture.begin_sweep() is None
+
+    asyncio.run(run())
+    assert "short" not in module.calibration_measurements
+    element("prototype_dialog").close.assert_called_once_with("cancel")
+
+
+def test_cancel_calibration_while_previous_sweep_is_running(ui, monkeypatch) -> None:
+    module, element = ui
+    frequencies = (100_000, 100_000_000)
+    previous = CalibrationMeasurement(frequencies, (-1 + 0j,) * 2)
+    module.calibration_measurements.update(
+        short=previous,
+        open=CalibrationMeasurement(frequencies, (1 + 0j,) * 2),
+        load=CalibrationMeasurement(frequencies, (0j,) * 2),
+    )
+    module.update_sol_calibration()
+    module.web_serial = object()
+    install_binary_v2_test_device(module)
+    module.vna_sweep_supported = True
+    module.prototype_pending_id = "prototype_short"
+
+    async def init(_serial):
+        return []
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def segment(_serial, config):
+            calls.append(config)
+            entered.set()
+            await release.wait()
+            return CalibrationMeasurement(
+                tuple(config.start_hz + i * config.step_hz for i in range(config.points)),
+                (0.9 + 0j,) * config.points,
+            )
+
+        patch_vna_test_backend(monkeypatch, init, segment)
+        sweep = asyncio.create_task(module.run_sweep())
+        await entered.wait()
+        dialog = asyncio.create_task(module.confirm_prototype_dialog(None))
+        await asyncio.sleep(0)
+        assert module.calibration_capture.begin_sweep() is not None
+        module.request_calibration_cancel(SimpleNamespace(preventDefault=MagicMock()))
+        release.set()
+        await dialog
+        module.sweep_running = False
+        await sweep
+        assert all(segment.start_hz >= 1_500_000 for segment in calls)
+        assert module.calibration_capture.begin_sweep() is None
+
+    asyncio.run(run())
+    assert module.calibration_measurements["short"] is previous
+    element("prototype_dialog").close.assert_called_once_with("cancel")
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -612,7 +775,8 @@ def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_f
         element("prototype_dialog").close.assert_not_called()
         observed.append(config)
         assert element("prototype_dialog_progress").innerText == (
-            f"Please wait, segment {len(observed)} of {len(segments)}"
+            f"Please wait, segment {len(observed)} of {len(segments)}: "
+            f"{config.start_hz / 1e6:.6f} MHz"
         )
         if len(observed) > 1:
             assert len(module.latest_measurement.frequencies_hz) == sum(

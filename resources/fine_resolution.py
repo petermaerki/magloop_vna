@@ -37,7 +37,8 @@ async def acquire_fine_scan(
     device: VnaDevice,
     calibration: SolCalibration,
     *,
-    progress: Callable[[int, int], None],
+    progress: Callable[[int, int, int], None],
+    on_segment: Callable[[int, int, tuple[int, ...], tuple[complex, ...]], None],
     cancelled: Callable[[], bool],
     connected: Callable[[], bool],
 ) -> str:
@@ -50,6 +51,7 @@ async def acquire_fine_scan(
         if not connected():
             raise RuntimeError("VNA or calibration changed during the fine scan.")
         expected = tuple(segment.start_hz + segment.step_hz * point for point in range(segment.points))
+        progress(index + 1, len(segments), segment.start_hz)
         result = await device.sweep(
             start_hz=expected[0], stop_hz=expected[-1], points=segment.points,
         )
@@ -60,9 +62,9 @@ async def acquire_fine_scan(
         if result.frequency_hz != expected:
             raise ValueError(f"VNA returned an unexpected frequency grid for segment {index + 1}.")
         corrected = apply_sol(calibration, CalibrationMeasurement(result.frequency_hz, result.s11_raw))
+        on_segment(index + 1, len(segments), expected, corrected)
         lines.extend(
             f"{frequency} {value.real:.17g} {value.imag:.17g}"
             for frequency, value in zip(expected, corrected, strict=True)
         )
-        progress(index + 1, len(segments))
     return "\n".join(lines) + "\n"
