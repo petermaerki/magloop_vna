@@ -22,6 +22,16 @@ from magloop_vna.vna_scan_peter import (
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_STEPS = 20
+REQUIRED_GOOD_SCANS = 3
+
+
+def _has_stable_good_scans(results: list[ScanResult]) -> bool:
+    return len(results) >= REQUIRED_GOOD_SCANS and all(
+        result.state_before == ScanState.GOOD_SCAN
+        and result.state_after == ScanState.GOOD_SCAN
+        and result.f_res is not None
+        for result in results[-REQUIRED_GOOD_SCANS:]
+    )
 
 
 def prepare_output_dir(path: Path) -> None:
@@ -45,7 +55,7 @@ def scan_recording(path: Path, output_dir: Path | None = None) -> list[ScanResul
     source = FileDataSource(path.resolve())
     search = ResonanceSearch(None, source=source)
     results = []
-    for step in range(1, MAX_STEPS + 2):
+    for step in range(1, MAX_STEPS + REQUIRED_GOOD_SCANS + 1):
         segments = search.next_segments()
         frequencies = tuple(
             segment.start_hz + i * segment.step_hz
@@ -104,8 +114,8 @@ def scan_recording(path: Path, output_dir: Path | None = None) -> list[ScanResul
             )
         if (
             result.state_after == ScanState.INITIAL_SCAN
-            or result.state_before == ScanState.GOOD_SCAN
-            or (step == MAX_STEPS and result.state_after != ScanState.GOOD_SCAN)
+            or _has_stable_good_scans(results)
+            or (step >= MAX_STEPS and result.state_after != ScanState.GOOD_SCAN)
         ):
             break
     return results
@@ -143,14 +153,16 @@ def main() -> int:
             output_dir.mkdir()
         results = scan_recording(path, output_dir)
         result = results[-1]
-        if result.state_after == ScanState.GOOD_SCAN and result.f_res is not None:
+        if _has_stable_good_scans(results):
             found += 1
             print(f"{path.name}: GOOD_SCAN, {result.f_res / 1e6:.6f} MHz ({len(results)} steps)")
         else:
             if result.state_after == ScanState.INITIAL_SCAN:
                 reason = "resonance not found or lost"
-            elif result.state_after == ScanState.GOOD_SCAN:
+            elif result.state_after == ScanState.GOOD_SCAN and result.f_res is None:
                 reason = "resonance frequency missing"
+            elif result.state_after == ScanState.GOOD_SCAN:
+                reason = "fewer than 3 consecutive good scans"
             else:
                 reason = "step limit reached"
             print(f"{path.name}: {reason} ({len(results)} steps)")

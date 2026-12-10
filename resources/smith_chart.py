@@ -105,7 +105,8 @@ def _add_rounded_bandwidth_line(ax, start, end, clip_path, gid, zorder) -> None:
 
 
 def _add_model_tooltips(
-    svg: str, axes, swr_ax, center, radius, theta, fres, bloaded, grid, corrected, measured_swr
+    svg: str, axes, swr_ax, center, radius, theta, fres, bloaded, grid, corrected,
+    measured_swr, rotation,
 ) -> str:
     hide_tooltip = (
         "const svg = this.ownerSVGElement || this; "
@@ -123,6 +124,7 @@ def _add_model_tooltips(
         "fres": fres,
         "bloaded": bloaded,
         "range": [float(grid[0]), float(grid[-1])],
+        "rotation": [rotation.real, rotation.imag],
     }
     for name, model in models.items():
         pattern = (
@@ -232,6 +234,10 @@ def smith_chart_svg(
             and bint > 0
         ):
             raise ValueError("Could not calculate a valid resonance circle")
+        original_gamma_res = center - radius * center / abs(center)
+        rotation = -center.conjugate() / abs(center)
+        corrected = corrected * rotation
+        center = complex(-abs(center), 0.0)
         theta_res = float(np.angle(-center))
         theta = np.linspace(0, 2 * np.pi, 300)
         f_dense = np.linspace(grid[0], grid[-1], 500)
@@ -250,6 +256,11 @@ def smith_chart_svg(
         fig.subplots_adjust(bottom=(4.6 * 0.11 + 1) / 5.6, top=(4.6 * 0.88 + 1) / 5.6)
     _draw_smith_chart(ax)
     _label_smith_chart(ax)
+    if resonance is not None:
+        ax.text(
+            0.5, 1.07, "phase-rotated display",
+            transform=ax.transAxes, ha="center", va="bottom", fontsize=10,
+        )
     if park_scan:
         park_area = Circle(
             (0, 0), PARK_MAX_REFLECTION, facecolor="#808080", edgecolor="#808080",
@@ -621,7 +632,7 @@ def smith_chart_svg(
         impedance_ax.set_gid("resonance-resistance-bar")
         tuning_ax.set_gid("resonance-tuning-bar")
 
-        gamma_res = center + radius * np.exp(1j * theta_res)
+        gamma_res = original_gamma_res
         impedance_magnitude = (
             abs(50 * (1 + gamma_res) / (1 - gamma_res))
             if gamma_res != 1
@@ -714,6 +725,7 @@ def smith_chart_svg(
             raise ValueError("Could not locate the park scan help link in SVG")
     if resonance is not None:
         svg = _add_model_tooltips(
-            svg, ax, swr_ax, center, radius, theta_res, f_res, bloaded, grid, corrected, measured_swr
+            svg, ax, swr_ax, center, radius, theta_res, f_res, bloaded, grid, corrected,
+            measured_swr, rotation,
         )
     return svg

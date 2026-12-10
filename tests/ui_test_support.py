@@ -38,7 +38,7 @@ def ui(monkeypatch: pytest.MonkeyPatch):
 
     js = ModuleType("js")
     js.document = SimpleNamespace(getElementById=element, activeElement=None)
-    js.window = SimpleNamespace(navigator=SimpleNamespace())
+    js.window = SimpleNamespace(navigator=SimpleNamespace(), clearPyScriptErrors=MagicMock())
     pyscript = ModuleType("pyscript")
     pyscript.when = lambda *args: lambda function: function
     pyodide = ModuleType("pyodide")

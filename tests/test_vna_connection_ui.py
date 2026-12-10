@@ -568,6 +568,65 @@ def test_scan_info_counts_scans_and_resets_on_initial_scan(ui) -> None:
     assert [entry["number"] for entry in module.scan_history] == [1, 2, 3, 4, 5]
 
 
+def test_scan_info_shows_delay_after_completed_scan(ui) -> None:
+    module, element = ui
+    segments = (SweepSegment(1_500_000, 10_000, 21),)
+    entry = module.record_resonance_scan(ScanState.GOOD_SCAN, segments, source="demo")
+    module.record_scan_result(entry, SimpleNamespace(
+        gamma=(0j,), tau_initial_s=51.4e-9, tau_s=51.4e-9
+    ))
+    assert element("scan_info").innerText.endswith(
+        "_MHz  tau_initial = 51.40 ns  tau_now = 51.40 ns"
+    )
+
+    entry = module.record_resonance_scan(ScanState.GOOD_SCAN, segments, source="demo")
+    assert element("scan_info").innerText.endswith(
+        "_MHz  tau_initial = 51.40 ns  tau_now = 51.40 ns"
+    )
+    module.record_scan_result(entry, SimpleNamespace(
+        gamma=(0j,), tau_initial_s=51.4e-9, tau_s=52.6e-9
+    ))
+    assert element("scan_info").innerText.endswith(
+        "_MHz  tau_initial = 51.40 ns  tau_now = 52.60 ns"
+    )
+
+    entry = module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="demo")
+    assert element("scan_info").innerText.endswith(
+        "_MHz  tau_initial = 51.40 ns  tau_now = 52.60 ns"
+    )
+    module.record_scan_result(entry, SimpleNamespace(gamma=(0j,), tau_initial_s=None, tau_s=None))
+    assert "tau_initial" not in element("scan_info").innerText
+    assert "tau_now" not in element("scan_info").innerText
+
+
+def test_scan_info_does_not_carry_delay_to_another_source(ui) -> None:
+    module, element = ui
+    segments = (SweepSegment(1_500_000, 10_000, 21),)
+    entry = module.record_resonance_scan(ScanState.GOOD_SCAN, segments, source="demo")
+    module.record_scan_result(entry, SimpleNamespace(
+        gamma=(0j,), tau_initial_s=51e-9, tau_s=51e-9
+    ))
+    module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
+    assert "tau_initial" not in element("scan_info").innerText
+
+
+def test_scan_info_does_not_carry_delay_to_reconnected_vna(ui) -> None:
+    module, element = ui
+    segments = (SweepSegment(1_500_000, 10_000, 21),)
+    module.active_connection_number = 1
+    entry = module.record_resonance_scan(ScanState.GOOD_SCAN, segments, source="vna")
+    module.record_scan_result(entry, SimpleNamespace(
+        gamma=(0j,), tau_initial_s=51e-9, tau_s=51e-9
+    ))
+    module.record_resonance_scan(ScanState.GOOD_SCAN, segments, source="vna")
+    assert element("scan_info").innerText.endswith(
+        "_MHz  tau_initial = 51.00 ns  tau_now = 51.00 ns"
+    )
+    module.active_connection_number = 2
+    module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
+    assert "tau_initial" not in element("scan_info").innerText
+
+
 def test_vna_info_download_keeps_last_200_resonance_scans(ui) -> None:
     module, _ = ui
     module._start_vna_diagnostics()

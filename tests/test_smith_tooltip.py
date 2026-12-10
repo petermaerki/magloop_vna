@@ -81,6 +81,7 @@ const svg = {
 const common = {
     axes: [0, 100, 100, 0],
     center: [0.5, 0], radius: 0.45, theta: Math.PI,
+    rotation: [1, 0],
     fres: 7100000, bloaded: 200000, range: [7000000, 7200000],
     points: [[7000000, -0.5, -0.5, 5.83], [7100000, 0.2, 0.3, 2.13]],
 };
@@ -101,9 +102,17 @@ function check(actual, expected) {
 }
 check(
     move({...common, kind: "smith-point", xlim: [-1, 1], ylim: [-1, 1]}, 60, 35),
-    ["f = 7.100000 MHz", "Measured Z = 59.6 + j41.1 Ω",
-     "Model Z = 55.3 + j0.0 Ω"],
+    ["f = 7.100000 MHz", "Measured Z (unrotated) = 59.6 + j41.1 Ω",
+     "Model Z (unrotated) = 55.3 + j0.0 Ω"],
 );
+check(
+    move({...common, kind: "smith-point", xlim: [-1, 1], ylim: [-1, 1],
+        center: [0, -0.5], theta: Math.PI / 2, rotation: [0, -1],
+        points: [[7100000, 0.3, -0.2, 2.13]]}, 65, 60),
+    ["f = 7.100000 MHz", "Measured Z (unrotated) = 59.6 + j41.1 Ω",
+     "Model Z (unrotated) = 55.3 + j0.0 Ω"],
+);
+move({...common, kind: "smith-point", xlim: [-1, 1], ylim: [-1, 1]}, 60, 35);
 const marker = svg.querySelector('[data-model-marker="primary"]');
 const otherMarker = svg.querySelector('[data-model-marker="secondary"]');
 const otherTooltip = svg.querySelector('[data-model-tooltip="secondary"]');
@@ -128,7 +137,8 @@ if (Number(otherMarker.attributes.cx) !== 60 || Number(otherMarker.attributes.cy
     throw new Error("Smith counterpart does not identify the same measurement");
 }
 check(otherTooltip.children.slice(1).map(child => child.textContent),
-    ["f = 7.100000 MHz", "Measured Z = 59.6 + j41.1 Ω", "Model Z = 55.3 + j0.0 Ω"]);
+    ["f = 7.100000 MHz", "Measured Z (unrotated) = 59.6 + j41.1 Ω",
+     "Model Z (unrotated) = 55.3 + j0.0 Ω"]);
 check(
     move({...common, kind: "swr-point", xlim: [7, 7.2], ylim: [1, 6],
           points: [[7100000, 1.1, 0, 6]]}, 50, 0),
@@ -136,7 +146,7 @@ check(
 );
 check(
     move({...common, kind: "smith", xlim: [-1, 1], ylim: [-1, 1]}, 52.5, 50),
-    ["Model: 7.100000 MHz", "Z = 55.3 + j0.0 Ω", ""],
+    ["Model: 7.100000 MHz", "Z (unrotated) = 55.3 + j0.0 Ω", ""],
 );
 if (Math.abs(Number(marker.attributes.cx) - 52.5) > 1e-10
     || Math.abs(Number(marker.attributes.cy) - 50) > 1e-10) {
@@ -162,7 +172,7 @@ if (Math.abs(Number(otherMarker.attributes.cx) - 52.5) > 1e-10
     throw new Error("Smith counterpart does not identify the same model frequency");
 }
 check(otherTooltip.children.slice(1).map(child => child.textContent),
-    ["Model: 7.100000 MHz", "Z = 55.3 + j0.0 Ω", ""]);
+    ["Model: 7.100000 MHz", "Z (unrotated) = 55.3 + j0.0 Ω", ""]);
 const nearest = move(
     {...common, kind: "swr", xlim: [7, 7.2], ylim: [1, 6]},
     50, 60, "M 10 90 L 90 10",

@@ -67,6 +67,10 @@ vna_diagnostic_report: dict[str, Any] | None = None
 scan_history: deque[dict[str, Any]] = deque(maxlen=200)
 scan_sequence = count(1)
 scan_info_number = -1
+scan_info_text = "-"
+scan_info_tau_s: float | None = None
+scan_info_tau_initial_s: float | None = None
+scan_info_context: tuple[str, str | None, int | None] | None = None
 connection_sequence = count(1)
 active_connection_number: int | None = None
 sweep_running = False
@@ -1567,7 +1571,8 @@ def record_resonance_scan(
     *,
     source: Literal["vna", "demo"],
 ) -> dict[str, Any]:
-    global scan_info_number
+    global scan_info_number, scan_info_text, scan_info_tau_s, scan_info_tau_initial_s
+    global scan_info_context
     last = segments[-1]
     entry: dict[str, Any] = {
         "number": next(scan_sequence),
@@ -1583,17 +1588,32 @@ def record_resonance_scan(
         "s11_raw": [],
         "s11_processed": None,
     }
+    context = (source, entry["device_id"], entry["connection_number"])
+    if context != scan_info_context:
+        scan_info_tau_s = None
+        scan_info_tau_initial_s = None
+        scan_info_context = context
     scan_history.append(entry)
     scan_info_number = (
         0 if state == ScanState.INITIAL_SCAN else scan_info_number + 1
     )
     start_mhz = f"{entry['start_hz'] / 1e6:.6f}".rstrip("0").rstrip(".")
     stop_mhz = f"{entry['stop_hz'] / 1e6:.6f}".rstrip("0").rstrip(".")
-    document.getElementById("scan_info").innerText = (
+    scan_info_text = (
         f"{scan_info_number:03d}_{state.value}_{entry['points']}pts_"
         f"{entry['segments']}_seg_{start_mhz}MHz_{stop_mhz}_MHz"
     )
+    update_scan_info()
     return entry
+
+
+def update_scan_info() -> None:
+    delay = (
+        f"  tau_initial = {scan_info_tau_initial_s * 1e9:.2f} ns"
+        f"  tau_now = {scan_info_tau_s * 1e9:.2f} ns"
+        if scan_info_tau_initial_s is not None and scan_info_tau_s is not None else ""
+    )
+    document.getElementById("scan_info").innerText = scan_info_text + delay
 
 
 def record_scan_measurement(
@@ -1605,9 +1625,13 @@ def record_scan_measurement(
 
 
 def record_scan_result(entry: dict[str, Any], result: ScanResult) -> None:
+    global scan_info_tau_s, scan_info_tau_initial_s
     entry["s11_processed"] = [
         [float(value.real), float(value.imag)] for value in result.gamma
     ]
+    scan_info_tau_s = result.tau_s
+    scan_info_tau_initial_s = result.tau_initial_s
+    update_scan_info()
 
 
 def play_resonance_beep(scan_result: ScanResult) -> None:
@@ -1641,6 +1665,15 @@ def play_resonance_beep(scan_result: ScanResult) -> None:
 def publish_resonance_result(scan_result: ScanResult) -> None:
     global last_good_scan_frequency_hz, latest_resonance
     if (
+        scan_result.state_before == ScanState.GOOD_SCAN
+        and scan_result.state_after == ScanState.GOOD_SCAN
+        and scan_result.circle_ok
+        and scan_result.f_res is not None
+        and math.isfinite(scan_result.f_res)
+        and scan_result.f_res > 0
+    ):
+        window.clearPyScriptErrors()
+    if (
         web_serial is not None and demo_source is None
         and scan_result.state_before == ScanState.GOOD_SCAN
         and scan_result.state_after == ScanState.GOOD_SCAN
@@ -1662,11 +1695,26 @@ def publish_resonance_result(scan_result: ScanResult) -> None:
         set_resonance_measurements(None)
     play_resonance_beep(scan_result)
     status = document.getElementById("resonance_status")
+    delay_warning = (
+        "Initial delay is zero; the ±20% limit prevents delay adjustment."
+        if scan_result.tau_s == 0
+        else "Delay fit reached its ±20% limit around the initial estimate."
+    )
     if (
         scan_result.state_before == ScanState.ZOOM_SCAN
         and scan_result.state_after == ScanState.INITIAL_SCAN
     ):
         status.innerText = "No reliable resonance or circle; restarting search."
+        if scan_result.tau_limit_reached:
+            status.innerText += f" {delay_warning}"
+    elif scan_result.tau_limit_reached:
+        if (
+            scan_result.state_after == ScanState.ZOOM_SCAN
+            and status.innerText.startswith("No reliable resonance or circle;")
+        ):
+            status.innerText = f"No reliable resonance or circle; restarting search. {delay_warning}"
+        else:
+            status.innerText = delay_warning
     elif (
         scan_result.state_after in (ScanState.GOOD_SCAN, ScanState.PARK_SCAN)
         or not status.innerText.startswith("No reliable resonance or circle;")

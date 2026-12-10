@@ -152,6 +152,7 @@ def test_swr_frequency_limits_include_full_calibration_scan(
         (0.5 + 0j, 7_120_000, "Δf = −0.020000 MHz"),
         (0.3 + 0.4j, 14_100_000, "Δf = −7.000000 MHz"),
         (0.5 + 0j, 7_080_000, "Δf = +0.020000 MHz"),
+        (-0.5 + 0j, 7_120_000, "Δf = −0.020000 MHz"),
     ],
 )
 def test_good_scan_displays_corrected_circle_and_swr_model(
@@ -216,6 +217,13 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     )
     points = next(item for item in smith.collections if item.get_gid() == "live-s11")
     swr_points = next(item for item in swr.collections if item.get_gid() == "live-swr")
+    rotation = -center.conjugate() / abs(center)
+    displayed = corrected * rotation
+    displayed_center = complex(-abs(center), 0)
+    assert (max(circle.get_xdata()) + min(circle.get_xdata())) / 2 == pytest.approx(
+        displayed_center.real, abs=1e-4
+    )
+    assert (max(circle.get_ydata()) + min(circle.get_ydata())) / 2 == pytest.approx(0, abs=1e-4)
     for axis, name, visible_points in (
         (smith, "smith", points), (swr, "swr", swr_points)
     ):
@@ -229,7 +237,7 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
         assert hit_points.get_alpha() == 0
         assert hit_points.get_zorder() > hover_curve.get_zorder()
     np.testing.assert_allclose(
-        points.get_offsets(), np.column_stack((corrected.real, corrected.imag)), atol=1e-14
+        points.get_offsets(), np.column_stack((displayed.real, displayed.imag)), atol=1e-14
     )
     np.testing.assert_allclose(swr_points.get_offsets()[:, 0], grid / 1e6)
     np.testing.assert_allclose(
@@ -252,7 +260,9 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     )
     band_frequencies = 7_100_000 + np.array([-intrinsic / 2, intrinsic / 2])
     expected_angles = theta_res + 2 * np.arctan(2 * (band_frequencies - 7_100_000) / 200_000)
-    np.testing.assert_allclose(endpoints, center + 0.45 * np.exp(1j * expected_angles))
+    np.testing.assert_allclose(
+        endpoints, (center + 0.45 * np.exp(1j * expected_angles)) * rotation
+    )
     assert bandwidth_swr.get_color() == "#4477cc"
     np.testing.assert_allclose(
         bandwidth_swr.get_xdata(),
@@ -266,8 +276,8 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     assert circle.get_linewidth() == model.get_linewidth() == 2
     intrinsic_midpoint = np.mean(endpoints)
     gamma_res = center - 0.45 * center / abs(center)
-    green_point = (center + intrinsic_midpoint) / 2
-    blue_point = (intrinsic_midpoint + gamma_res) / 2
+    green_point = (displayed_center + intrinsic_midpoint) / 2
+    blue_point = (intrinsic_midpoint + gamma_res * rotation) / 2
     for fill, color, inside, outside in (
         (green_fill, "#00aa00", green_point, blue_point),
         (blue_fill, "#4477cc", blue_point, green_point),
@@ -336,6 +346,13 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
         assert all(label.get_fontsize() == 18 for label in bar.get_xticklabels())
     canvas = FigureCanvasAgg(figure)
     canvas.draw()
+    rotation_label = next(text for text in smith.texts if text.get_text() == "phase-rotated display")
+    assert all(
+        not rotation_label.get_window_extent(canvas.get_renderer()).overlaps(
+            text.get_window_extent(canvas.get_renderer())
+        )
+        for text in smith.texts if text is not rotation_label
+    )
     bandwidth_bounds = bandwidth_label.get_window_extent(canvas.get_renderer())
     single_line = swr.text(0, 0, r"$B_{\mathrm{int}}$ = 200 kHz", fontsize=18)
     assert bandwidth_bounds.width < single_line.get_window_extent(canvas.get_renderer()).width
@@ -479,7 +496,7 @@ def test_matched_resonance_shows_intrinsic_band_at_swr_2_62(monkeypatch) -> None
     edge_magnitude = np.abs(band_gamma)
     np.testing.assert_allclose((1 + edge_magnitude) / (1 - edge_magnitude), (3 + np.sqrt(5)) / 2)
     loaded_gamma = np.asarray(loaded_smith.get_xdata()) + 1j * np.asarray(loaded_smith.get_ydata())
-    np.testing.assert_allclose(loaded_gamma, [0.5 + 0.5j, 0.5 - 0.5j], atol=1e-12)
+    np.testing.assert_allclose(loaded_gamma, [-0.5 - 0.5j, -0.5 + 0.5j], atol=1e-12)
     np.testing.assert_allclose(loaded_swr.get_xdata(), [7.0, 7.2])
     np.testing.assert_allclose(loaded_swr.get_ydata(), 3 + np.sqrt(8), atol=1e-12)
     assert loaded_smith.get_color() == loaded_swr.get_color() == "#00aa00"
@@ -507,6 +524,7 @@ def test_model_hover_metadata_matches_circle_and_axes() -> None:
     gamma = center + radius * np.exp(
         1j * (theta_res + 2 * np.arctan(2 * (grid - fres) / bint))
     )
+    rotation = -center.conjugate() / abs(center)
     tau = 3e-9
     result = ScanResult(
         ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
@@ -523,7 +541,8 @@ def test_model_hover_metadata_matches_circle_and_axes() -> None:
         assert group is not None
         model = json.loads(group.attrib["data-resonance-model"])
         assert model["kind"] == kind
-        assert model["center"] == pytest.approx([center.real, center.imag])
+        assert model["center"] == pytest.approx([-abs(center), 0])
+        assert model["rotation"] == pytest.approx([rotation.real, rotation.imag])
         assert model["radius"] == pytest.approx(radius)
         assert model["fres"] == pytest.approx(fres)
         assert model["bloaded"] == pytest.approx(bint)
@@ -545,7 +564,7 @@ def test_model_hover_metadata_matches_circle_and_axes() -> None:
     actual_imag = model["ylim"][0] + (y - y0) / (y1 - y0) * (
         model["ylim"][1] - model["ylim"][0]
     )
-    assert complex(actual_real, actual_imag) == pytest.approx(center + radius, abs=1e-7)
+    assert complex(actual_real, actual_imag) == pytest.approx(-abs(center) + radius, abs=1e-7)
     for name in ("smith", "swr"):
         points_id = f"resonance-hover-{name}-points"
         hit_points = root.find(f".//*[@id='{points_id}']")
@@ -558,7 +577,8 @@ def test_model_hover_metadata_matches_circle_and_axes() -> None:
         assert hit_points.attrib["onpointerleave"] == root.attrib["onpointerleave"]
         assert len(point_model["points"]) == len(grid)
         for sample, frequency, value in zip(point_model["points"], grid, gamma, strict=True):
-            assert sample[:3] == pytest.approx([frequency, value.real, value.imag])
+            rotated = value * rotation
+            assert sample[:3] == pytest.approx([frequency, rotated.real, rotated.imag])
 
 
 def test_invalid_resonance_fit_is_reported() -> None:

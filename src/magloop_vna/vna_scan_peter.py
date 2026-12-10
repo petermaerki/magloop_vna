@@ -68,6 +68,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import least_squares
 
 logger = logging.getLogger(__name__)
 
@@ -95,8 +96,10 @@ debug_save_search_svg: bool = False
 MIN_STEP_RATIO: float = 1.0001
 
 _CIRCLE_MIN_PTS: int = 4
-_CIRCLE_MAX_REVERSE_FRACTION: float = 0.02
+_CIRCLE_MAX_REVERSE_FRACTION: float = 0.05
 _ZOOM_MAX_INVALID_SCANS: int = 4
+_TAU_MAX_INITIAL_DEVIATION: float = 0.20
+_TAU_ADJUSTMENT_FRACTION: float = 0.05
 
 _ARC_DEG: float = 270.0
 _ARC_TAN: float = math.tan(math.radians(_ARC_DEG / 2) / 2)   # tan(67.5°) ≈ 2.414
@@ -188,6 +191,8 @@ class ScanResult:
     bint_est:     float | None   # internal bandwidth estimate, Hz
     circle_ok:    bool           # True when gamma arc looks like a resonance
     averaged_sweeps: int = 1
+    tau_limit_reached: bool = False
+    tau_initial_s: float | None = None
 
 
 # ── signal-processing helpers ────────────────────────────────────────────────
@@ -319,7 +324,7 @@ def _resolved_circle(
     forward = float(np.sum(steps[steps > 0]))
     backward = float(-np.sum(steps[steps < 0]))
     if (
-        residual > 0.05 * radius
+        residual > 0.10 * radius
         or np.ptp(angles) < 2.0
         or min(forward, backward) > _CIRCLE_MAX_REVERSE_FRACTION * max(forward, backward)
     ):
@@ -344,6 +349,66 @@ def _resolved_circle(
     if not (grid[0] <= f_res <= grid[-1] and math.isfinite(bloaded) and bloaded > 0):
         return None
     return f_res, bloaded
+
+
+def _refine_tau(
+    grid: np.ndarray, gamma_grid: np.ndarray, previous_tau: float, initial_tau: float
+) -> tuple[float | None, bool]:
+    if len(grid) <= 4:
+        logger.info("Cannot reliably fit delay from four or fewer points")
+        return None, False
+
+    max_deviation = _TAU_MAX_INITIAL_DEVIATION * abs(initial_tau)
+    if max_deviation == 0:
+        logger.info("Cannot refine a zero initial delay within a relative limit")
+        return None, True
+    low_ns = (initial_tau - max_deviation - previous_tau) * 1e9
+    high_ns = (initial_tau + max_deviation - previous_tau) * 1e9
+
+    corrected = gamma_grid * np.exp(1j * 4.0 * np.pi * grid * previous_tau)
+    limit_reached = False
+    try:
+        center, radius = _fit_circle(corrected)
+        if radius <= 0:
+            logger.info("Cannot fit delay to a zero-radius circle")
+            return None, False
+        # A constant rotation is absorbed by the center; fit the delay in ns.
+        offset = (grid - np.mean(grid)) * 1e-9
+
+        def residual(parameters: np.ndarray) -> np.ndarray:
+            rotated = corrected * np.exp(1j * 4.0 * np.pi * offset * parameters[3])
+            return np.abs(rotated - complex(parameters[0], parameters[1])) - parameters[2]
+
+        fit = least_squares(
+            residual,
+            [center.real, center.imag, radius, 0.0],
+            bounds=([-np.inf, -np.inf, 0, low_ns], [np.inf, np.inf, np.inf, high_ns]),
+            x_scale=[1, 1, 1, 10],
+            max_nfev=200,
+            gtol=1e-12,
+            ftol=1e-10,
+            xtol=1e-10,
+        )
+        if not fit.success:
+            logger.warning("Could not refine resonance delay: %s", fit.message)
+            return None, False
+        limit_reached = bool(fit.active_mask[3])
+        if np.linalg.matrix_rank(fit.jac) < 4:
+            logger.info("Cannot estimate delay from a rank-deficient circle fit")
+            return None, limit_reached
+        change_ns = float(fit.x[3])
+        fitted_tau = previous_tau + change_ns * 1e-9
+        candidate = previous_tau + _TAU_ADJUSTMENT_FRACTION * change_ns * 1e-9
+        if not math.isfinite(fitted_tau) or not math.isfinite(candidate):
+            logger.warning("Resonance delay fit returned non-finite values")
+            return None, limit_reached
+        if _resolved_circle(grid, gamma_grid, fitted_tau) is None:
+            logger.info("Fitted delay does not produce a reliable resonance circle")
+            return None, limit_reached
+        return candidate, limit_reached
+    except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+        logger.warning("Could not refine resonance delay", exc_info=True)
+        return None, limit_reached
 
 
 def _detect_tracked(
@@ -468,7 +533,8 @@ class ResonanceScanner:
     def _step_initial(
         self, cfg: SweepConfig, grid: np.ndarray, gamma: np.ndarray
     ) -> ScanResult:
-        self._tau_best = _estimate_tau_linear(grid, gamma)
+        self._tau_initial = _estimate_tau_linear(grid, gamma)
+        self._tau_best = self._tau_initial
         f_res = _detect(grid, gamma)
 
         state_before = ScanState.INITIAL_SCAN
@@ -489,6 +555,7 @@ class ResonanceScanner:
             tau_s=self._tau_best,
             bint_est=None,
             circle_ok=_circle_feasible(gamma),
+            tau_initial_s=self._tau_initial,
         )
 
     def _step_zoom(
@@ -496,6 +563,13 @@ class ResonanceScanner:
     ) -> ScanResult:
         state_before = ScanState.ZOOM_SCAN
 
+        tau_limit_reached = False
+        if self._tau_best is not None and self._tau_initial is not None:
+            refined_tau, tau_limit_reached = _refine_tau(
+                grid, gamma, self._tau_best, self._tau_initial
+            )
+            if refined_tau is not None:
+                self._tau_best = refined_tau
         f_res, circle_ok = _detect_tracked(grid, gamma, self._tau_best)
         if f_res is not None:
             self._f_res = f_res
@@ -564,6 +638,8 @@ class ResonanceScanner:
             tau_s=self._tau_best,
             bint_est=bint_est,
             circle_ok=circle_ok,
+            tau_limit_reached=tau_limit_reached,
+            tau_initial_s=self._tau_initial,
         )
 
     def _step_good(
@@ -572,6 +648,13 @@ class ResonanceScanner:
         state_before = ScanState.GOOD_SCAN
         averaged_sweeps = 1
 
+        tau_limit_reached = False
+        if self._tau_best is not None and self._tau_initial is not None:
+            refined_tau, tau_limit_reached = _refine_tau(
+                grid, gamma, self._tau_best, self._tau_initial
+            )
+            if refined_tau is not None:
+                self._tau_best = refined_tau
         f_res, circle_ok = _detect_tracked(
             grid, gamma, self._tau_best, prefer_fit=True
         )
@@ -631,6 +714,8 @@ class ResonanceScanner:
             bint_est=bint_est,
             circle_ok=circle_ok,
             averaged_sweeps=averaged_sweeps,
+            tau_limit_reached=tau_limit_reached,
+            tau_initial_s=self._tau_initial,
         )
 
     # ── internals ─────────────────────────────────────────────────────────────
@@ -641,6 +726,7 @@ class ResonanceScanner:
         self._step_ratio: float = STEP_RATIO_INITIAL
         self._f_res: float | None = None
         self._tau_best: float | None = None
+        self._tau_initial: float | None = None
         self._bloaded_last: float | None = None
         self._scan_is_bloaded_based: bool = False
         self._invalid_zoom_scans: int = 0
@@ -712,8 +798,15 @@ class ResonanceScanner:
                 f_res - f_raw_lo,
                 f_raw_hi - f_res,
             )
+        old_lo, old_hi = self._f_lo, self._f_hi
         self._f_lo = f_res - half
         self._f_hi = f_res + half
+        if (
+            bloaded_est is not None
+            and self._state == ScanState.ZOOM_SCAN
+            and self._f_hi - self._f_lo > old_hi - old_lo
+        ):
+            self._f_lo, self._f_hi = old_lo, old_hi
         self._update_point_spacing()
 
     def _update_point_spacing(self) -> None:

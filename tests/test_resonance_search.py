@@ -1,5 +1,6 @@
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -267,6 +268,153 @@ def test_circle_frequency_fit_uses_all_points_not_two_neighbours() -> None:
     assert bloaded == pytest.approx(120_000, abs=1_000)
 
 
+def test_joint_circle_and_delay_fit_moves_five_percent_per_scan() -> None:
+    frequencies = np.linspace(47_000_000, 53_000_000, 31)
+    center = 0.5 + 0.1j
+    phase = np.angle(-center) + 2 * np.arctan(
+        2 * (frequencies - 50_000_000) / 1_500_000
+    )
+    gamma = (center + 0.3 * np.exp(1j * phase)) * np.exp(
+        -1j * 4 * np.pi * frequencies * 45e-9
+    )
+
+    refined, limited = vna_scan_peter._refine_tau(frequencies, gamma, 52e-9, 52e-9)
+
+    assert refined is not None
+    assert not limited
+    assert refined == pytest.approx(51.65e-9, abs=0.001e-9)
+    assert vna_scan_peter._resolved_circle(frequencies, gamma, refined) is not None
+    next_tau, _ = vna_scan_peter._refine_tau(frequencies, gamma, refined, 52e-9)
+    assert next_tau == pytest.approx(51.3175e-9, abs=0.001e-9)
+
+
+@pytest.mark.parametrize(
+    ("actual_ns", "initial_ns", "previous_ns", "expected_ns"),
+    [(45, 60, 60, 59.4), (45, 60, 50, 49.9), (-45, -60, -60, -59.4)],
+)
+def test_joint_delay_fit_is_bounded_by_initial_estimate(
+    actual_ns, initial_ns, previous_ns, expected_ns
+) -> None:
+    frequencies = np.linspace(47_000_000, 53_000_000, 31)
+    center = 0.5 + 0.1j
+    phase = np.angle(-center) + 2 * np.arctan(
+        2 * (frequencies - 50_000_000) / 1_500_000
+    )
+    gamma = (center + 0.3 * np.exp(1j * phase)) * np.exp(
+        -1j * 4 * np.pi * frequencies * actual_ns * 1e-9
+    )
+
+    refined, limited = vna_scan_peter._refine_tau(
+        frequencies, gamma, previous_ns * 1e-9, initial_ns * 1e-9
+    )
+    assert limited
+    assert refined == pytest.approx(expected_ns * 1e-9, abs=1e-12)
+
+
+def test_zero_initial_delay_has_no_relative_adjustment_range() -> None:
+    frequencies = np.linspace(6_900_000, 7_300_000, 8)
+    gamma = 0.5 + 0.3 * np.exp(1j * np.linspace(0, 3, 8))
+    assert vna_scan_peter._refine_tau(frequencies, gamma, 0.0, 0.0) == (None, True)
+
+
+def test_joint_delay_fit_follows_even_statistically_uncertain_change() -> None:
+    frequencies = np.linspace(49_500_000, 50_500_000, 8)
+    center = 0.5 + 0.1j
+    phase = np.angle(-center) + 2 * np.arctan(
+        2 * (frequencies - 50_000_000) / 200_000
+    )
+    gamma = (center + 0.3 * np.exp(1j * phase)) * np.exp(
+        -1j * 4 * np.pi * frequencies * 50e-9
+    )
+    gamma += 0.001 * (
+        np.random.default_rng(4).normal(size=8)
+        + 1j * np.random.default_rng(204).normal(size=8)
+    )
+
+    refined, limited = vna_scan_peter._refine_tau(frequencies, gamma, 50e-9, 50e-9)
+    assert refined is not None
+    assert not limited
+    assert 49.5e-9 < refined < 50e-9
+
+
+def test_joint_delay_fit_keeps_previous_delay_for_four_points(caplog) -> None:
+    frequencies = np.linspace(6_900_000, 7_300_000, 4)
+    gamma = np.array([0.1 + 0.2j, 0.2 + 0.1j, 0.3 + 0j, 0.2 - 0.1j])
+    with caplog.at_level("INFO", logger=vna_scan_peter.__name__):
+        assert vna_scan_peter._refine_tau(frequencies, gamma, 10e-9, 10e-9) == (None, False)
+    assert "four or fewer points" in caplog.text
+
+
+def test_joint_delay_fit_reports_optimizer_failure(monkeypatch, caplog) -> None:
+    frequencies = np.linspace(6_900_000, 7_300_000, 8)
+    gamma = 0.5 + 0.3 * np.exp(1j * np.linspace(0, 3, 8))
+    result = SimpleNamespace(success=False, message="iteration limit")
+    monkeypatch.setattr(vna_scan_peter, "least_squares", lambda *args, **kwargs: result)
+
+    assert vna_scan_peter._refine_tau(frequencies, gamma, 10e-9, 10e-9) == (None, False)
+    assert "iteration limit" in caplog.text
+
+
+def test_each_tracking_scan_starts_with_previous_delay(monkeypatch) -> None:
+    search = ResonanceSearch(calibration())
+    starts = []
+
+    def refine(frequencies, gamma, previous_tau, initial_tau):
+        starts.append((previous_tau, initial_tau))
+        return previous_tau * 0.99, False
+
+    monkeypatch.setattr(vna_scan_peter, "_refine_tau", refine)
+    first = scan(search)
+    results = [scan(search) for _ in range(6)]
+
+    assert any(result.state_before == ScanState.ZOOM_SCAN for result in results)
+    assert any(result.state_before == ScanState.GOOD_SCAN for result in results)
+    assert [start[0] for start in starts] == [first.tau_s] + [
+        result.tau_s for result in results[:-1]
+    ]
+    assert all(start[1] == first.tau_s for start in starts)
+    assert all(result.tau_initial_s == first.tau_s for result in results)
+
+
+def test_initial_delay_anchor_is_replaced_on_restart(monkeypatch) -> None:
+    search = ResonanceSearch(calibration())
+    first = scan(search)
+    assert search._tau_initial == first.tau_s
+    assert first.tau_initial_s == first.tau_s
+
+    monkeypatch.setattr(vna_scan_peter, "_estimate_tau_linear", lambda *args: 20e-9)
+    search._state = ScanState.INITIAL_SCAN
+    restarted = scan(search)
+    assert restarted.tau_s == 20e-9
+    assert restarted.tau_initial_s == 20e-9
+    assert search._tau_initial == 20e-9
+
+
+def test_joint_delay_fit_tracks_moving_resonance() -> None:
+    class MovingSource(vna_scan_peter.DataSource):
+        f_min_hz = 1_500_000
+        f_max_hz = 30_000_000
+        resonance_hz = 7_100_000
+
+        def measure(self, frequencies):
+            x = 2 * (frequencies - self.resonance_hz) / 200_000
+            gamma = 0.5 - 0.45 * (1 - 1j * x) / (1 + 1j * x)
+            return gamma * np.exp(-1j * 4 * np.pi * frequencies * 50e-9)
+
+    source = MovingSource()
+    scanner = vna_scan_peter.ResonanceScanner(source)
+    tracking_scans = 0
+    for _ in range(25):
+        if scanner.state == ScanState.GOOD_SCAN:
+            source.resonance_hz += 1_000
+        result = scanner.step()
+        if result.state_before == ScanState.GOOD_SCAN:
+            tracking_scans += 1
+            assert result.state_after == ScanState.GOOD_SCAN
+            assert result.f_res == pytest.approx(source.resonance_hz, abs=100)
+    assert tracking_scans >= 20
+
+
 def test_recorded_zoom_accepts_small_reverse_steps_and_reaches_good() -> None:
     frequencies, gamma = parse_s1p(Path(__file__).parent / "data/zoom_49mhz.s1p")
     search = ResonanceSearch(calibration())
@@ -292,6 +440,47 @@ def test_circle_rejects_large_reverse_motion_even_with_few_reversals() -> None:
     gamma = 0.5 + 0.3 * np.exp(1j * phase)
     gamma[20] = gamma[15]
     assert vna_scan_peter._resolved_circle(frequencies, gamma, 0.0) is None
+
+
+@pytest.mark.parametrize(("backward_angle", "accepted"), [(0.20, True), (0.30, False)])
+def test_circle_tolerates_moderate_reverse_motion(backward_angle, accepted) -> None:
+    frequencies = np.linspace(6_900_000, 7_300_000, 41)
+    phase = np.angle(-0.5 + 0j) + 2 * np.arctan(
+        2 * (frequencies - 7_100_000) / 120_000
+    )
+    gamma = 0.5 + 0.3 * np.exp(1j * phase)
+    gamma[20] = 0.5 + (gamma[19] - 0.5) * np.exp(-1j * backward_angle)
+
+    assert (vna_scan_peter._resolved_circle(frequencies, gamma, 0.0) is not None) == accepted
+
+
+@pytest.mark.parametrize(("distortion", "accepted"), [(0.18, True), (0.22, False)])
+def test_circle_tolerates_moderate_radial_distortion(distortion, accepted) -> None:
+    frequencies = np.linspace(6_900_000, 7_300_000, 41)
+    phase = np.angle(-0.5 + 0j) + 2 * np.arctan(
+        2 * (frequencies - 7_100_000) / 120_000
+    )
+    gamma = 0.5 + 0.3 * (1 + distortion * np.cos(3 * phase)) * np.exp(1j * phase)
+
+    fitted = vna_scan_peter._resolved_circle(frequencies, gamma, 0.0)
+
+    assert (fitted is not None) == accepted
+    if fitted is not None:
+        assert fitted[0] == pytest.approx(7_100_000, abs=1_000)
+
+
+def test_zoom_bandwidth_estimate_does_not_expand_window() -> None:
+    search = ResonanceSearch(calibration())
+    search._state = ScanState.ZOOM_SCAN
+    search._f_lo, search._f_hi = 7_000_000, 7_200_000
+    search._narrow_around(7_100_000, 1_000_000)
+
+    assert (search._f_lo, search._f_hi) == (7_000_000, 7_200_000)
+
+    search._state = ScanState.GOOD_SCAN
+    search._narrow_around(7_100_000, 1_000_000)
+    assert search._f_lo < 7_000_000
+    assert search._f_hi > 7_200_000
 
 
 def test_invalid_zoom_retries_without_expanding_then_restarts(monkeypatch, caplog) -> None:

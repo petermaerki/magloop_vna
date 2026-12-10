@@ -34,6 +34,11 @@ function impedance(real, imag) {
     return `${resistance.toFixed(1)} ${reactance < 0 ? "−" : "+"} j${Math.abs(reactance).toFixed(1)} Ω`;
 }
 
+function originalImpedance(real, imag) {
+    const [cosine, sine] = model.rotation;
+    return impedance(real * cosine + imag * sine, imag * cosine - real * sine);
+}
+
 function swr(real, imag) {
     const magnitude = Math.hypot(real, imag);
     if (magnitude > 1) return "undefined";
@@ -163,8 +168,8 @@ const modelSWR = magnitude < 1 ? (1 + magnitude) / (1 - magnitude) : Infinity;
 const plottedSWR = isPoint ? measuredSWR : modelSWR;
 const extrapolated = frequency < model.range[0] || frequency > model.range[1];
 function linesFor(smith) {
-    const quantity = smith ? "Z" : "SWR";
-    const format = smith ? impedance : swr;
+    const quantity = smith ? "Z (unrotated)" : "SWR";
+    const format = smith ? originalImpedance : swr;
     if (isPoint) {
         return [
             `f = ${(frequency / 1e6).toFixed(6)} MHz`,

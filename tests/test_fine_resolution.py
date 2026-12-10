@@ -146,7 +146,7 @@ def test_s1p_name_uses_last_valid_vna_good_scan(ui) -> None:
     assert suggested_filename() == "20261206_0246_antenna_xy_14p1MHz.s1p"
     result = SimpleNamespace(
         state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
-        f_res=14_072_069.4, bint_est=20_000, circle_ok=True, tau_s=0,
+        f_res=14_072_069.4, bint_est=20_000, circle_ok=True, tau_s=0, tau_limit_reached=False,
     )
     module.publish_resonance_result(result)
     assert suggested_filename() == "20261206_0246_antenna_xy_14p1MHz.s1p"

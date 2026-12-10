@@ -78,7 +78,7 @@ def test_good_scan_beep_follows_intrinsic_bandwidth(ui, delta, expected) -> None
     result = SimpleNamespace(
         state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
         f_res=10_000_000 + delta * 20_000, bint_est=20_000,
-        circle_ok=True, tau_s=0,
+        circle_ok=True, tau_s=0, tau_limit_reached=False,
     )
 
     module.publish_resonance_result(result)
@@ -92,7 +92,7 @@ def test_beep_only_plays_for_enabled_successful_good_scans(ui) -> None:
     module.window.resonanceBeep = beep
     result = SimpleNamespace(
         state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
-        f_res=10_000_000, bint_est=20_000, circle_ok=True, tau_s=0,
+        f_res=10_000_000, bint_est=20_000, circle_ok=True, tau_s=0, tau_limit_reached=False,
     )
     module.publish_resonance_result(result)
     element("resonance_beep").checked = True
@@ -108,7 +108,7 @@ def test_search_restart_warning_persists_until_good(ui) -> None:
     module, element = ui
     result = SimpleNamespace(
         state_before=ScanState.ZOOM_SCAN, state_after=ScanState.INITIAL_SCAN,
-        f_res=None, bint_est=None, circle_ok=False, tau_s=None,
+        f_res=None, bint_est=None, circle_ok=False, tau_s=None, tau_limit_reached=False,
     )
     module.publish_resonance_result(result)
     assert "restarting" in element("resonance_status").innerText
@@ -117,10 +117,60 @@ def test_search_restart_warning_persists_until_good(ui) -> None:
     module.publish_resonance_result(result)
     assert "restarting" in element("resonance_status").innerText
 
+    result.state_before = ScanState.ZOOM_SCAN
+    result.tau_limit_reached = True
+    module.publish_resonance_result(result)
+    assert "restarting" in element("resonance_status").innerText
+    assert "±20% limit" in element("resonance_status").innerText
+
     result.state_before, result.state_after = ScanState.ZOOM_SCAN, ScanState.GOOD_SCAN
+    result.tau_limit_reached = False
     result.f_res, result.bint_est, result.circle_ok, result.tau_s = 7_100_000, 20_000, True, 0
     module.publish_resonance_result(result)
     assert element("resonance_status").innerText == ""
+
+
+def test_delay_limit_warning_is_visible_and_clears(ui) -> None:
+    module, element = ui
+    result = SimpleNamespace(
+        state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
+        f_res=7_100_000, bint_est=20_000, circle_ok=True,
+        tau_s=50e-9, tau_limit_reached=True,
+    )
+    module.publish_resonance_result(result)
+    assert "±20% limit" in element("resonance_status").innerText
+
+    result.tau_s = 0.0
+    module.publish_resonance_result(result)
+    assert "zero" in element("resonance_status").innerText
+
+    result.tau_limit_reached = False
+    module.publish_resonance_result(result)
+    assert element("resonance_status").innerText == ""
+
+
+def test_pyscript_errors_clear_only_after_successful_good_scan(ui) -> None:
+    module, _ = ui
+    result = SimpleNamespace(
+        state_before=ScanState.ZOOM_SCAN, state_after=ScanState.GOOD_SCAN,
+        f_res=7_100_000, bint_est=20_000, circle_ok=True, tau_s=0, tau_limit_reached=False,
+    )
+    module.publish_resonance_result(result)
+    module.window.clearPyScriptErrors.assert_not_called()
+
+    result.state_before = ScanState.GOOD_SCAN
+    result.circle_ok = False
+    module.publish_resonance_result(result)
+    module.window.clearPyScriptErrors.assert_not_called()
+
+    result.circle_ok = True
+    result.f_res = float("nan")
+    module.publish_resonance_result(result)
+    module.window.clearPyScriptErrors.assert_not_called()
+
+    result.f_res = 7_100_000
+    module.publish_resonance_result(result)
+    module.window.clearPyScriptErrors.assert_called_once_with()
 
 
 @pytest.mark.parametrize(("frequency", "bandwidth"), [
@@ -136,7 +186,7 @@ def test_good_scan_beep_reports_missing_frequency_or_bandwidth(
     element("resonance_beep").checked = True
     result = SimpleNamespace(
         state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
-        f_res=frequency, bint_est=bandwidth, circle_ok=True, tau_s=0,
+        f_res=frequency, bint_est=bandwidth, circle_ok=True, tau_s=0, tau_limit_reached=False,
     )
 
     module.publish_resonance_result(result)
@@ -196,8 +246,10 @@ def test_demo_uses_recorded_data_without_changing_real_calibration(
         "apply_sol",
         MagicMock(side_effect=AssertionError("demo must not be corrected")),
     )
-    for _ in range(3):
+    for _ in range(20):
         module.run_demo_sweep_cycle(module.demo_source)
+        if module.resonance_search.state == ScanState.GOOD_SCAN:
+            break
     noise.assert_not_called()
     assert module.resonance_search.state == ScanState.GOOD_SCAN
     module.run_demo_sweep_cycle(module.demo_source)
@@ -300,7 +352,9 @@ def test_demo_noise_stays_inside_recording(ui, monkeypatch, noise) -> None:
         set_initial_step_ratio=MagicMock(),
         set_points=MagicMock(),
         next_segments=lambda: (SweepSegment(100, 10, 11),),
-        process=MagicMock(return_value=SimpleNamespace(gamma=np.zeros(11))),
+        process=MagicMock(return_value=SimpleNamespace(
+            gamma=np.zeros(11), tau_s=None, tau_initial_s=None,
+        )),
     )
     module.resonance_search = search
     module.settings_ui.step_ratio_initial = 1.05
