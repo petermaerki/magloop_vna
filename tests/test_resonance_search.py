@@ -268,7 +268,7 @@ def test_circle_frequency_fit_uses_all_points_not_two_neighbours() -> None:
     assert bloaded == pytest.approx(120_000, abs=1_000)
 
 
-def test_joint_circle_and_delay_fit_moves_five_percent_per_scan() -> None:
+def test_joint_circle_and_delay_fit_moves_ten_percent_per_scan() -> None:
     frequencies = np.linspace(47_000_000, 53_000_000, 31)
     center = 0.5 + 0.1j
     phase = np.angle(-center) + 2 * np.arctan(
@@ -282,15 +282,15 @@ def test_joint_circle_and_delay_fit_moves_five_percent_per_scan() -> None:
 
     assert refined is not None
     assert not limited
-    assert refined == pytest.approx(51.65e-9, abs=0.001e-9)
+    assert refined == pytest.approx(51.3e-9, abs=0.001e-9)
     assert vna_scan_peter._resolved_circle(frequencies, gamma, refined) is not None
     next_tau, _ = vna_scan_peter._refine_tau(frequencies, gamma, refined, 52e-9)
-    assert next_tau == pytest.approx(51.3175e-9, abs=0.001e-9)
+    assert next_tau == pytest.approx(50.67e-9, abs=0.001e-9)
 
 
 @pytest.mark.parametrize(
     ("actual_ns", "initial_ns", "previous_ns", "expected_ns"),
-    [(45, 60, 60, 59.4), (45, 60, 50, 49.9), (-45, -60, -60, -59.4)],
+    [(45, 60, 60, 58.8), (45, 60, 50, 49.8), (-45, -60, -60, -58.8)],
 )
 def test_joint_delay_fit_is_bounded_by_initial_estimate(
     actual_ns, initial_ns, previous_ns, expected_ns
@@ -334,7 +334,7 @@ def test_joint_delay_fit_follows_even_statistically_uncertain_change() -> None:
     refined, limited = vna_scan_peter._refine_tau(frequencies, gamma, 50e-9, 50e-9)
     assert refined is not None
     assert not limited
-    assert 49.5e-9 < refined < 50e-9
+    assert 49e-9 < refined < 50e-9
 
 
 def test_joint_delay_fit_keeps_previous_delay_for_four_points(caplog) -> None:

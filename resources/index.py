@@ -583,7 +583,7 @@ async def restore_calibration(identity: str | None) -> None:
 def show_calibration() -> None:
     chart = document.getElementById("smith_chart")
     document.getElementById("smith_chart_plot").innerHTML = smith_chart_svg()
-    document.getElementById("resistance_bar_help").hidden = True
+    document.getElementById("coupling_bar_help").hidden = True
     document.getElementById("tuning_bar_help").hidden = True
     document.getElementById("loaded_bandwidth_help").hidden = True
     document.getElementById("intrinsic_bandwidth_help").hidden = True
@@ -595,7 +595,7 @@ def update_bar_help_positions() -> None:
     chart = document.getElementById("smith_chart")
     bounds = chart.getBoundingClientRect()
     for button_id, anchor_id in (
-        ("resistance_bar_help", "resonance-resistance-help-anchor"),
+        ("coupling_bar_help", "resonance-coupling-help-anchor"),
         ("tuning_bar_help", "resonance-tuning-help-anchor"),
         ("loaded_bandwidth_help", "resonance-loaded-bandwidth"),
         ("intrinsic_bandwidth_help", "resonance-bandwidth"),
@@ -948,7 +948,7 @@ def set_serial_button(port) -> None:
         chart = document.getElementById("smith_chart")
         chart.hidden = True
         document.getElementById("smith_chart_plot").innerHTML = ""
-        document.getElementById("resistance_bar_help").hidden = True
+        document.getElementById("coupling_bar_help").hidden = True
         document.getElementById("tuning_bar_help").hidden = True
         document.getElementById("loaded_bandwidth_help").hidden = True
         document.getElementById("intrinsic_bandwidth_help").hidden = True

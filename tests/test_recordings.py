@@ -164,7 +164,7 @@ def test_provided_recording_remains_stable_over_25_scans() -> None:
     drift_hz = max(frequencies) - min(frequencies)
     if drift_hz >= 3_000:
         pytest.xfail(
-            f"Experimental 5% delay tracking drifts {drift_hz / 1_000:.1f} kHz "
+            f"Experimental 10% delay tracking drifts {drift_hz / 1_000:.1f} kHz "
             "on this unchanged recording (target: less than 3 kHz)"
         )
     assert drift_hz < 3_000

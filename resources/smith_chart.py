@@ -106,7 +106,7 @@ def _add_rounded_bandwidth_line(ax, start, end, clip_path, gid, zorder) -> None:
 
 def _add_model_tooltips(
     svg: str, axes, swr_ax, center, radius, theta, fres, bloaded, grid, corrected,
-    measured_swr, rotation,
+    measured_swr,
 ) -> str:
     hide_tooltip = (
         "const svg = this.ownerSVGElement || this; "
@@ -124,7 +124,6 @@ def _add_model_tooltips(
         "fres": fres,
         "bloaded": bloaded,
         "range": [float(grid[0]), float(grid[-1])],
-        "rotation": [rotation.real, rotation.imag],
     }
     for name, model in models.items():
         pattern = (
@@ -234,7 +233,9 @@ def smith_chart_svg(
             and bint > 0
         ):
             raise ValueError("Could not calculate a valid resonance circle")
-        original_gamma_res = center - radius * center / abs(center)
+        coupling_factor = radius / abs(center)
+        if not math.isfinite(coupling_factor):
+            raise ValueError("Could not calculate a valid coupling factor")
         rotation = -center.conjugate() / abs(center)
         corrected = corrected * rotation
         center = complex(-abs(center), 0.0)
@@ -613,7 +614,7 @@ def smith_chart_svg(
         width_inches, height_inches = fig.get_size_inches()
         gap = 0.16
         bar_width = (bounds.width - gap) / 2
-        impedance_ax = fig.add_axes(
+        coupling_ax = fig.add_axes(
             (
                 bounds.x0 / width_inches,
                 0.44 / height_inches,
@@ -629,36 +630,18 @@ def smith_chart_svg(
                 0.4 / height_inches,
             )
         )
-        impedance_ax.set_gid("resonance-resistance-bar")
+        coupling_ax.set_gid("resonance-coupling-bar")
         tuning_ax.set_gid("resonance-tuning-bar")
 
-        gamma_res = original_gamma_res
-        impedance_magnitude = (
-            abs(50 * (1 + gamma_res) / (1 - gamma_res))
-            if gamma_res != 1
-            else math.inf
+        coupling_ax.barh(
+            0, coupling_factor - 1, left=1, height=0.8, color="#ff9900"
         )
-        if math.isfinite(impedance_magnitude):
-            impedance_ax.barh(
-                0, impedance_magnitude - 50, left=50, height=0.8, color="#ff9900"
-            )
-            impedance_ax.axvline(50, color=constants.COLOR_BLACK, linewidth=1)
-            impedance_ax.set_xlim(40, 60)
-            impedance_ax.set_ylim(-0.5, 0.5)
-            impedance_ax.set_yticks([])
-            impedance_ax.set_xticks([40, 50, 60], ["40", "50", "60"])
-            impedance_ax.set_title(f"|Z| = {impedance_magnitude:.1f} Ω", fontsize=18)
-        else:
-            impedance_ax.axis("off")
-            impedance_ax.text(
-                0.5,
-                0.5,
-                "|Z| unavailable",
-                ha="center",
-                va="center",
-                transform=impedance_ax.transAxes,
-                fontsize=18,
-            )
+        coupling_ax.axvline(1, color=constants.COLOR_BLACK, linewidth=1)
+        coupling_ax.set_xlim(0, 2)
+        coupling_ax.set_ylim(-0.5, 0.5)
+        coupling_ax.set_yticks([])
+        coupling_ax.set_xticks([0, 1, 2], ["0", "1", "2"])
+        coupling_ax.set_title(f"Kc = {coupling_factor:.2f}", fontsize=18)
         tuning_ax.barh(
             0,
             f_res - target_frequency_hz,
@@ -680,7 +663,7 @@ def smith_chart_svg(
         )
         frequency_difference = f"{(f_res - target_frequency_hz) / 1e6:+.6f}"
         tuning_ax.set_title(f"Δf = {frequency_difference.replace('-', '−')} MHz", fontsize=18)
-        for name, bar_ax in (("resistance", impedance_ax), ("tuning", tuning_ax)):
+        for name, bar_ax in (("coupling", coupling_ax), ("tuning", tuning_ax)):
             anchor = Rectangle(
                 (0, 0), 1, 1, transform=bar_ax.transAxes,
                 facecolor="none", edgecolor="none",
@@ -726,6 +709,6 @@ def smith_chart_svg(
     if resonance is not None:
         svg = _add_model_tooltips(
             svg, ax, swr_ax, center, radius, theta_res, f_res, bloaded, grid, corrected,
-            measured_swr, rotation,
+            measured_swr,
         )
     return svg

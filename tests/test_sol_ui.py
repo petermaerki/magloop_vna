@@ -389,23 +389,23 @@ def test_bar_help_positions_follow_axes_and_hide_without_bars(ui) -> None:
     element("smith_chart").getBoundingClientRect.return_value = SimpleNamespace(
         left=10, top=20, width=800, height=400
     )
-    for name, right in (("resistance", 410), ("tuning", 810)):
+    for name, right in (("coupling", 410), ("tuning", 810)):
         element(f"resonance-{name}-help-anchor").getBoundingClientRect.return_value = (
             SimpleNamespace(right=right, top=320, width=300, height=40)
         )
 
     module.update_bar_help_positions()
-    assert element("resistance_bar_help").style.left == "50.0%"
+    assert element("coupling_bar_help").style.left == "50.0%"
     assert element("tuning_bar_help").style.left == "100.0%"
-    assert element("resistance_bar_help").style.top == "75.0%"
-    assert not element("resistance_bar_help").hidden
+    assert element("coupling_bar_help").style.top == "75.0%"
+    assert not element("coupling_bar_help").hidden
     assert not element("tuning_bar_help").hidden
 
     module.document.getElementById = lambda name: (
         None if name.endswith("-help-anchor") else element(name)
     )
     module.update_bar_help_positions()
-    assert element("resistance_bar_help").hidden
+    assert element("coupling_bar_help").hidden
     assert element("tuning_bar_help").hidden
 
 
@@ -490,7 +490,7 @@ def test_bar_help_links_to_description_sections(monkeypatch) -> None:
     canvas = FigureCanvasAgg(figure)
     canvas.draw()
     for name, section in (
-        ("resistance", "resistance"),
+        ("coupling", "resistance"),
         ("tuning", "frequency"),
     ):
         bar = next(

@@ -99,7 +99,7 @@ _CIRCLE_MIN_PTS: int = 4
 _CIRCLE_MAX_REVERSE_FRACTION: float = 0.05
 _ZOOM_MAX_INVALID_SCANS: int = 4
 _TAU_MAX_INITIAL_DEVIATION: float = 0.20
-_TAU_ADJUSTMENT_FRACTION: float = 0.05
+_TAU_ADJUSTMENT_FRACTION: float = 0.10
 
 _ARC_DEG: float = 270.0
 _ARC_TAN: float = math.tan(math.radians(_ARC_DEG / 2) / 2)   # tan(67.5°) ≈ 2.414

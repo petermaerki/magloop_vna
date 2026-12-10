@@ -183,7 +183,7 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
         target_frequency_hz=target,
         calibrations={"short": measurement((-0.5 + 0j, 0j), (100_000, 100_000_000))},
     )
-    smith, swr, resistance_bar, tuning_bar = figure.axes
+    smith, swr, coupling_bar, tuning_bar = figure.axes
     intrinsic = 200_000 * abs(center) / (abs(center) + 0.45)
     circle = next(line for line in smith.lines if line.get_gid() == "resonance-circle")
     bandwidth_smith = next(
@@ -314,11 +314,11 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     assert np.sqrt(points.get_sizes()[0]) == model.get_linewidth() + 1
     assert min(model.get_ydata()) == pytest.approx((1 + 0.05) / (1 - 0.05), abs=1e-4)
     assert swr.get_xlim() == pytest.approx((0.1, 100))
-    resistance = abs(50 * (1 + gamma_res) / (1 - gamma_res))
-    assert resistance_bar.get_xlim() == pytest.approx((40, 60))
-    assert resistance_bar.patches[0].get_width() == pytest.approx(resistance - 50)
-    assert resistance_bar.patches[0].get_facecolor() == to_rgba("#ff9900")
-    assert resistance_bar.get_title() == f"|Z| = {resistance:.1f} Ω"
+    coupling = 0.45 / abs(center)
+    assert coupling_bar.get_xlim() == pytest.approx((0, 2))
+    assert coupling_bar.patches[0].get_width() == pytest.approx(coupling - 1)
+    assert coupling_bar.patches[0].get_facecolor() == to_rgba("#ff9900")
+    assert coupling_bar.get_title() == f"Kc = {coupling:.2f}"
     assert tuning_bar.get_xlim() == pytest.approx((target - intrinsic, target + intrinsic))
     assert tuning_bar.patches[0].get_width() == pytest.approx(7_100_000 - target)
     assert tuning_bar.patches[0].get_facecolor() == to_rgba("#4477cc")
@@ -341,7 +341,7 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     assert loaded_suffix.get_fontsize() < loaded_label.get_fontsize()
     assert loaded_suffix.get_color() == loaded_label.get_color()
     assert tuning_bar.get_title() == frequency_title
-    for bar in (resistance_bar, tuning_bar):
+    for bar in (coupling_bar, tuning_bar):
         assert bar.title.get_fontsize() == 18
         assert all(label.get_fontsize() == 18 for label in bar.get_xticklabels())
     canvas = FigureCanvasAgg(figure)
@@ -373,30 +373,30 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     actual_position = bandwidth_label.get_transform().transform(bandwidth_label.get_position())
     assert actual_position[0] == pytest.approx(original_position[0])
     assert original_position[1] - actual_position[1] == pytest.approx(18 / 3 * figure.dpi / 72)
-    assert not resistance_bar.title.get_window_extent(canvas.get_renderer()).overlaps(
+    assert not coupling_bar.title.get_window_extent(canvas.get_renderer()).overlaps(
         tuning_bar.title.get_window_extent(canvas.get_renderer())
     )
     ticks = [label.get_window_extent(canvas.get_renderer()) for label in tuning_bar.get_xticklabels()]
     assert not ticks[0].overlaps(ticks[1])
     assert not ticks[1].overlaps(ticks[2])
     chart_bounds = Bbox.union([ax.get_tightbbox(canvas.get_renderer()) for ax in (smith, swr)])
-    left = resistance_bar.get_window_extent(canvas.get_renderer())
+    left = coupling_bar.get_window_extent(canvas.get_renderer())
     right = tuning_bar.get_window_extent(canvas.get_renderer())
     assert left.x0 == pytest.approx(chart_bounds.x0, abs=1)
     assert right.x1 == pytest.approx(chart_bounds.x1, abs=1)
     assert left.width == pytest.approx(right.width)
     assert left.y1 < chart_bounds.y0
     bar_bounds = Bbox.union(
-        [ax.get_tightbbox(canvas.get_renderer()) for ax in (resistance_bar, tuning_bar)]
+        [ax.get_tightbbox(canvas.get_renderer()) for ax in (coupling_bar, tuning_bar)]
     )
     new_gap = chart_bounds.y0 - bar_bounds.y1
-    for ax in (resistance_bar, tuning_bar):
+    for ax in (coupling_bar, tuning_bar):
         bounds = ax.get_position()
         ax.set_position((bounds.x0, 0.35 / figure.get_figheight(), bounds.width, bounds.height))
         ax.title.set_fontsize(12)
         ax.tick_params(axis="x", labelsize=10)
     old_bar_bounds = Bbox.union(
-        [ax.get_tightbbox(canvas.get_renderer()) for ax in (resistance_bar, tuning_bar)]
+        [ax.get_tightbbox(canvas.get_renderer()) for ax in (coupling_bar, tuning_bar)]
     )
     old_gap = chart_bounds.y0 - old_bar_bounds.y1
     assert new_gap == pytest.approx(old_gap / 2, abs=1)
@@ -417,10 +417,10 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
     assert 'id="resonance-loaded-suffix"' in svg
     assert 'id="resonance-arrowhead"' not in svg
     assert 'id="resonance-swr"' in svg
-    assert 'id="resonance-resistance-bar"' in svg
+    assert 'id="resonance-coupling-bar"' in svg
     assert 'id="resonance-tuning-bar"' in svg
     assert frequency_title in svg
-    assert resistance_bar.get_title() in svg
+    assert coupling_bar.get_title() in svg
     assert r"−$B_{\mathrm{int}}$" in svg
     assert r"+$B_{\mathrm{int}}$" in svg
     assert 'id="resonance-bandwidth"' in svg
@@ -542,7 +542,6 @@ def test_model_hover_metadata_matches_circle_and_axes() -> None:
         model = json.loads(group.attrib["data-resonance-model"])
         assert model["kind"] == kind
         assert model["center"] == pytest.approx([-abs(center), 0])
-        assert model["rotation"] == pytest.approx([rotation.real, rotation.imag])
         assert model["radius"] == pytest.approx(radius)
         assert model["fres"] == pytest.approx(fres)
         assert model["bloaded"] == pytest.approx(bint)
@@ -592,15 +591,20 @@ def test_invalid_resonance_fit_is_reported() -> None:
         smith_chart_svg(resonance=result)
 
 
-def test_impedance_bar_shows_magnitude_of_complex_impedance(monkeypatch) -> None:
+@pytest.mark.parametrize("factor", [0.5, 1.0, 1.5, 2.5])
+@pytest.mark.parametrize("phase", [0.0, 1.8])
+def test_coupling_bar_shows_circle_ratio_independent_of_phase(
+    monkeypatch, factor, phase
+) -> None:
     figure = Figure(figsize=(10.2, 5.6))
     monkeypatch.setattr(smith_chart, "Figure", lambda **kwargs: figure)
     monkeypatch.setattr(
         smith_chart, "_compute_fres_bloaded", lambda *_: (7_100_000.0, 100_000.0)
     )
     grid = np.linspace(7_000_000, 7_200_000, 11)
-    gamma_res = 0.25 + 0.35j
-    gamma = gamma_res + 0.1 * (np.exp(1j * np.linspace(-1, 1, 11)) - 1)
+    center = 0.2 * np.exp(1j * phase)
+    radius = 0.2 * factor
+    gamma = center + radius * np.exp(1j * (phase + np.linspace(-1, 1, 11)))
     result = ScanResult(
         ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
         SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
@@ -609,13 +613,23 @@ def test_impedance_bar_shows_magnitude_of_complex_impedance(monkeypatch) -> None
 
     smith_chart_svg(resonance=result)
 
-    center = gamma_res - 0.1
-    model_gamma = center - 0.1 * center / abs(center)
-    impedance = 50 * (1 + model_gamma) / (1 - model_gamma)
     bar = figure.axes[2]
-    assert impedance.imag != 0
-    assert bar.get_title() == f"|Z| = {abs(impedance):.1f} Ω"
-    assert bar.patches[0].get_width() == pytest.approx(abs(impedance) - 50)
+    assert bar.get_title() == f"Kc = {factor:.2f}"
+    assert bar.patches[0].get_width() == pytest.approx(factor - 1)
+
+
+def test_coupling_factor_rejects_circle_centered_at_origin(monkeypatch) -> None:
+    grid = np.linspace(7_000_000, 7_200_000, 11)
+    gamma = 0.5 * np.exp(1j * np.linspace(-1, 1, len(grid)))
+    result = ScanResult(
+        ScanState.GOOD_SCAN, ScanState.GOOD_SCAN,
+        SweepConfig(1, len(grid), [grid[0]], [grid[-1]], 1.0),
+        grid, gamma, 7_100_000, 0.0, 100_000, True,
+    )
+    monkeypatch.setattr(smith_chart, "_fit_circle", lambda _: (0j, 0.5))
+
+    with pytest.raises(ValueError, match="valid resonance circle"):
+        smith_chart_svg(resonance=result)
 
 
 def test_swr_long_frequency_labels_align_with_axis_edges(monkeypatch) -> None:
