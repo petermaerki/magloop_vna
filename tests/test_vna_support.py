@@ -31,12 +31,12 @@ def test_known_models_have_explicit_protocol_and_hardware_test_status() -> None:
     assert all(profile.protocol_implemented for profile in VNA_DEVICE_PROFILES)
     assert {
         profile.key for profile in VNA_DEVICE_PROFILES if profile.hardware_tested
-    } == {"saa2-v2", "v2-plus4"}
+    } == {"saa2-v2", "v2-plus4", "nanovna-h4"}
     assert {
         profile.key
         for profile in VNA_DEVICE_PROFILES
         if profile.hardware_tested_str
-    } == {"saa2-v2", "v2-plus4"}
+    } == {"saa2-v2", "v2-plus4", "nanovna-h4"}
     assert {
         profile.key
         for profile in VNA_DEVICE_PROFILES
@@ -63,8 +63,11 @@ def test_known_models_have_explicit_protocol_and_hardware_test_status() -> None:
     assert plus4_status.hardware_tested
     assert plus4_status.hardware_tested_str == "20261203 Peters V2 Plus 4 ok"
     assert get_vna_support_status("text-shell", "nanovna-h4").protocol_implemented
-    assert not get_vna_support_status("text-shell", "nanovna-h4").hardware_tested
-    assert get_vna_support_status("text-shell", "nanovna-h4").hardware_tested_str == ""
+    h4_status = get_vna_support_status("text-shell", "nanovna-h4")
+    assert h4_status.hardware_tested
+    assert h4_status.hardware_tested_str == (
+        "20261211 Peters NanoVNA-H4 FW 1.2.50 401-point 100-200 kHz sweep ok"
+    )
     assert get_vna_support_status("text-shell", "nanovna-f-v2").protocol_implemented
     assert not get_vna_support_status("text-shell", "nanovna-f-v2").hardware_tested
     assert not get_vna_support_status("text-shell").protocol_implemented
@@ -105,3 +108,4 @@ def test_binary_v2_profiles_expose_model_capabilities_and_test_status() -> None:
     assert profiles["v2-plus4"].hardware_tested
     assert profiles["v2-plus4"].hardware_tested_str == "20261203 Peters V2 Plus 4 ok"
     assert not profiles["litevna64"].hardware_tested
+    assert profiles["nanovna-h4"].hardware_tested

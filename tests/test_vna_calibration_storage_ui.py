@@ -296,7 +296,10 @@ def test_calibration_file_load_save_and_device_persistence(
     exported_file = json.loads(download.call_args.args[0])
     assert exported_measurements == file_measurements
     assert exported_text == "file description"
-    assert exported_file["vna_identity"]["serial_number"] == "device-A"
+    assert exported_file["vna_identity"]["serial_number"] == (
+        "device-A" if has_identity else None
+    )
+    assert exported_file["vna_identity"]["calibration_id"] == "device-A"
     if has_identity:
         assert exported_file["vna_identity"]["model_key"] == "saa2-v2"
     assert download.call_args.args[1] == "file description"

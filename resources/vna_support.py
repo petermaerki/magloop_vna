@@ -83,8 +83,10 @@ VNA_DEVICE_PROFILES = (
         name="NanoVNA-H4",
         protocol_family="text-shell",
         protocol_implemented=True,
-        hardware_tested=False,
-        hardware_tested_str="",
+        hardware_tested=True,
+        hardware_tested_str=(
+            "20261211 Peters NanoVNA-H4 FW 1.2.50 401-point 100-200 kHz sweep ok"
+        ),
         minimum_frequency_hz=50_000,
         maximum_frequency_hz=1_500_000_000,
         maximum_points=401,

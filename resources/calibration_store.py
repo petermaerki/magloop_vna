@@ -29,15 +29,20 @@ def _validate_vna_identity(identity: object) -> None:
         raise ValueError("Calibration file requires a VNA identity")
     model = identity.get("model")
     serial_number = identity.get("serial_number")
+    calibration_id = identity.get("calibration_id")
     if (
         (model is not None and not isinstance(model, str))
         or (serial_number is not None and not isinstance(serial_number, str))
+        or (calibration_id is not None and not isinstance(calibration_id, str))
         or not (
             (isinstance(model, str) and model.strip())
             or (isinstance(serial_number, str) and serial_number.strip())
+            or (isinstance(calibration_id, str) and calibration_id.strip())
         )
     ):
-        raise ValueError("Calibration file requires a VNA model or serial number")
+        raise ValueError(
+            "Calibration file requires a VNA model, serial number or calibration ID"
+        )
 
 
 def encode_measurement(measurement: CalibrationMeasurement) -> str:

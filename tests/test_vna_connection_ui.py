@@ -19,6 +19,32 @@ from ui_test_support import (
 )
 
 
+def test_calibration_device_id_prefers_serial_and_uses_usb_model_fallback(ui) -> None:
+    module, _ = ui
+    identity = DeviceInfo(
+        model="NanoVNA-H4",
+        protocol="text-shell",
+        firmware_version="1.2.50",
+        serial_number=None,
+        model_key="nanovna-h4",
+    )
+
+    assert module._calibration_device_id(identity, "0483:5740") == (
+        "fallback:usb:0483:5740:protocol:text-shell:model:nanovna-h4"
+    )
+    assert module._calibration_device_id(identity, None) is None
+    assert module._calibration_device_id(
+        DeviceInfo(
+            model="NanoVNA-H4",
+            protocol="text-shell",
+            firmware_version="1.2.50",
+            serial_number="device-serial",
+            model_key="nanovna-h4",
+        ),
+        "0483:5740",
+    ) == "device-serial"
+
+
 @pytest.mark.parametrize("init_fails", [False, True])
 @pytest.mark.parametrize("usb_id", [(0x0483, 0x5740), (0x1234, 0x5678)])
 def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
@@ -151,6 +177,7 @@ def test_open_port_retries_transient_connection_failure(
     serial_instances = []
     connect_calls = []
     saved_settings = {}
+    restored_ids = []
 
     class Store:
         async def loadSetting(self, _name):
@@ -193,16 +220,19 @@ def test_open_port_retries_transient_connection_failure(
             raise TimeoutError("temporary probe timeout")
         return Device()
 
-    async def restore(*_args):
+    async def restore_settings(*_args):
         pass
+
+    async def restore_calibration(identity):
+        restored_ids.append(identity)
 
     async def no_wait(_delay):
         pass
 
     monkeypatch.setattr(module, "WebSerial", Serial)
     monkeypatch.setattr(module, "connect_vna", connect)
-    monkeypatch.setattr(module, "restore_settings", restore)
-    monkeypatch.setattr(module, "restore_calibration", restore)
+    monkeypatch.setattr(module, "restore_settings", restore_settings)
+    monkeypatch.setattr(module, "restore_calibration", restore_calibration)
     monkeypatch.setattr(module, "show_calibration", lambda: None)
     monkeypatch.setattr(module.asyncio, "sleep", no_wait)
     module.window.calibrationStore = Store()
@@ -217,6 +247,11 @@ def test_open_port_retries_transient_connection_failure(
     assert len(connect_calls) == (1 if failure_stage == "port_open" else 2)
     assert module.web_serial is serial_instances[1]
     assert module.vna_device.info.model_key == "nanovna"
+    expected_calibration_id = (
+        "fallback:usb:0483:5740:protocol:text-shell:model:nanovna"
+    )
+    assert module.device_id == expected_calibration_id
+    assert restored_ids == [expected_calibration_id]
     assert any(
         "succeeded on attempt 2 of 3" in warning
         for warning in module.vna_diagnostic_report["warnings"]

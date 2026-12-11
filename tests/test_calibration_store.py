@@ -133,7 +133,9 @@ def test_calibration_file_requires_vna_identity() -> None:
     with pytest.raises(ValueError, match="requires a VNA identity"):
         encode_calibration_file(measurements, "antenna feedpoint")
 
-    with pytest.raises(ValueError, match="requires a VNA model or serial number"):
+    with pytest.raises(
+        ValueError, match="requires a VNA model, serial number or calibration ID"
+    ):
         encode_calibration_file(
             measurements,
             "antenna feedpoint",

@@ -58,7 +58,7 @@ from resources.vna_support import VNA_DEVICE_PROFILES, get_vna_support_status
 from magloop_vna import main
 from magloop_vna.dataclasses_SAA2 import SweepData
 from magloop_vna.serial_web import WebSerial
-from magloop_vna.vna import VnaDevice
+from magloop_vna.vna import DeviceInfo, VnaDevice
 from magloop_vna.vna_scan_peter import FileDataSource, ScanResult, ScanState
 
 web_serial: WebSerial | None = None
@@ -151,6 +151,19 @@ def _usb_port_key(port: Any) -> str | None:
     if not (0 <= vendor_id <= 0xFFFF and 0 <= product_id <= 0xFFFF):
         return None
     return f"{vendor_id:04x}:{product_id:04x}"
+
+
+def _calibration_device_id(
+    identity: DeviceInfo, usb_port_key: str | None
+) -> str | None:
+    if identity.serial_number:
+        return identity.serial_number
+    if usb_port_key is None or not identity.model_key:
+        return None
+    return (
+        f"fallback:usb:{usb_port_key}:protocol:{identity.protocol}:"
+        f"model:{identity.model_key}"
+    )
 
 
 async def _find_previously_used_port(
@@ -1126,6 +1139,8 @@ async def _open_port() -> bool:
             f"of {MAX_CONNECT_ATTEMPTS}."
         )
     identity = vna_device.info
+    usb_port_key = _usb_port_key(port)
+    calibration_device_id = _calibration_device_id(identity, usb_port_key)
     support = get_vna_support_status(
         identity.protocol_family,
         identity.model_key,
@@ -1139,6 +1154,12 @@ async def _open_port() -> bool:
         f"{description}. Model: {support.model_name}. "
         f"FW: {identity.firmware_version or 'unavailable'}. "
         f"SN: {identity.serial_number or 'unavailable'}."
+        + (
+            " Calibration uses a USB/model fallback ID; identical devices "
+            "may share it."
+            if identity.serial_number is None and calibration_device_id is not None
+            else ""
+        )
     )
     if not support.protocol_implemented:
         message = f"Unsupported VNA protocol: {support.protocol_family}."
@@ -1151,7 +1172,7 @@ async def _open_port() -> bool:
         set_serial_button(None)
         return False
 
-    await _remember_previously_used_port(_usb_port_key(port))
+    await _remember_previously_used_port(usb_port_key)
     previously_used_port = port
     previous_port_lookup_ready = True
 
@@ -1159,7 +1180,7 @@ async def _open_port() -> bool:
         vna_diagnostic_report["connection"]["status"] = "bootloader"
         set_serial_output("Sweep unavailable: VNA is in bootloader mode.")
         return True
-    device_id = identity.serial_number
+    device_id = calibration_device_id
     await restore_calibration(device_id)
     vna_sweep_supported = True
     show_calibration()
@@ -1273,12 +1294,16 @@ def save_calibration_file(event) -> None:
                     "protocol": info.protocol,
                     "firmware_version": info.firmware_version,
                     "hardware_revision": info.hardware_revision,
-                    "serial_number": info.serial_number or device_id,
+                    "serial_number": info.serial_number,
+                    "calibration_id": device_id,
                     "variant": info.variant,
                     "protocol_version": info.protocol_version,
                 }
             elif device_id is not None:
-                vna_identity = {"serial_number": device_id}
+                vna_identity = {
+                    "serial_number": None,
+                    "calibration_id": device_id,
+                }
         data = encode_calibration_file(
             measurements, text, vna_identity=vna_identity
         )
