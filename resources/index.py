@@ -1776,6 +1776,7 @@ def run_demo_sweep_cycle(source: FileDataSource) -> None:
     latest_measurement = measurement
     latest_frequency_range_hz = None
     update_smith_chart()
+    return result
 
 
 async def finish_cancelled_calibration(request: asyncio.Future[CalibrationMeasurement]) -> None:
@@ -1787,7 +1788,7 @@ async def finish_cancelled_calibration(request: asyncio.Future[CalibrationMeasur
     await asyncio.sleep(0)
 
 
-async def run_sweep_cycle(vna: VnaDevice) -> None:
+async def run_sweep_cycle(vna: VnaDevice) -> ScanResult | None:
     global latest_frequency_range_hz, latest_measurement, latest_resonance, resonance_search
     request = calibration_capture.begin_sweep()
     if request is not None and calibration_cancel_requested:
@@ -1865,6 +1866,7 @@ async def run_sweep_cycle(vna: VnaDevice) -> None:
     ):
         return
     measurement = CalibrationMeasurement(tuple(frequencies), tuple(values))
+    result: ScanResult | None = None
     if search is not None:
         result = search.process(measurement)
         assert entry is not None
@@ -1881,6 +1883,7 @@ async def run_sweep_cycle(vna: VnaDevice) -> None:
         f"{measurement.frequencies_hz[0]}-{measurement.frequencies_hz[-1]} Hz "
         f"({len(measurement.frequencies_hz)} points, {len(segments)} segments)."
     )
+    return result
 
 
 async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
@@ -1927,13 +1930,13 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
         while sweep_running:
             try:
                 if source is not None:
-                    run_demo_sweep_cycle(source)
+                    scan_result = run_demo_sweep_cycle(source)
                 else:
                     if vna_device is None:
                         raise RuntimeError(
                             "VNA protocol driver is unavailable; reconnect."
                         )
-                    await run_sweep_cycle(vna_device)
+                    scan_result = await run_sweep_cycle(vna_device)
             except SweepCommunicationError:
                 raise
             except Exception as e:
@@ -1947,7 +1950,14 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                 await asyncio.sleep(1)
             else:
                 if sweep_running:
-                    await asyncio.sleep(0.3 if source is not None else 0)
+                    if (
+                        scan_result is not None
+                        and scan_result.state_before == ScanState.PARK_SCAN
+                        and scan_result.state_after == ScanState.PARK_SCAN
+                    ):
+                        await asyncio.sleep(constants.PARK_SCAN_PAUSE_S)
+                    else:
+                        await asyncio.sleep(0.3 if source is not None else 0)
     except Exception as e:
         capture_error = f"VNA sweep failed: {type(e).__name__}: {e}"
         _record_vna_diagnostic_error("sweep", capture_error)

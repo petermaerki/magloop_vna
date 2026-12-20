@@ -20,6 +20,14 @@
             "python": "${workspaceFolder}/.venv/bin/python",
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal"
+        },
+        {
+            "name": "PyScript: lokal debuggen",
+            "type": "pwa-chrome",
+            "request": "launch",
+            "url": "http://localhost:8001/",
+            "webRoot": "${workspaceFolder}",
+            "preLaunchTask": "Build wheel and start local server"
         }
     ]
 }

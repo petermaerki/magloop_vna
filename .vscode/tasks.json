@@ -42,6 +42,53 @@
                 "kind": "build",
                 "isDefault": false
             }
+        },
+        {
+            "label": "Build wheel for local debug",
+            "type": "shell",
+            "command": "uv build --wheel",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Serve local app for debug",
+            "type": "process",
+            "command": "${workspaceFolder}/.venv/bin/python",
+            "args": [
+                "-m",
+                "http.server",
+                "8001"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "isBackground": true,
+            "problemMatcher": {
+                "owner": "custom",
+                "pattern": {
+                    "regexp": "^(.*)$",
+                    "message": 1
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": "^Serving HTTP on ",
+                    "endsPattern": "^Serving HTTP on .* port 8001"
+                }
+            },
+            "presentation": {
+                "panel": "dedicated"
+            }
+        },
+        {
+            "label": "Build wheel and start local server",
+            "dependsOn": [
+                "Build wheel for local debug",
+                "Serve local app for debug"
+            ],
+            "dependsOrder": "sequence",
+            "problemMatcher": []
         }
     ]
 }

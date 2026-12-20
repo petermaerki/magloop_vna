@@ -18,6 +18,7 @@ GOOD_PTS: int = 8  # Ungerade Zahl: Punkt bei der Resonanz.
 DEBUG_SAVE_SEARCH_SVG: bool = False
 MIN_STEP_RATIO: float = 1.0001
 MAX_STEP_RATIO: float = 1.1
+PARK_SCAN_PAUSE_S: float = 1.0
 
 _CIRCLE_MIN_PTS: int = 4
 

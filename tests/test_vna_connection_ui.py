@@ -835,6 +835,42 @@ def test_vna_park_scan_uses_fixed_range_and_returns_to_initial(ui) -> None:
     assert [entry["scan"] for entry in module.scan_history] == ["initial_scan", "park_scan"]
 
 
+@pytest.mark.parametrize(
+    ("state_after", "expected_pause"),
+    [(ScanState.PARK_SCAN, 1.0), (ScanState.INITIAL_SCAN, 0.3)],
+)
+def test_sweep_loop_pauses_only_after_successful_park_scan(
+    ui, monkeypatch, state_after, expected_pause
+) -> None:
+    module, element = ui
+    module.demo_source = object()
+    module.resonance_search = SimpleNamespace(state=ScanState.PARK_SCAN)
+    element("search_resonance").checked = True
+    result = SimpleNamespace(
+        state_before=ScanState.PARK_SCAN,
+        state_after=state_after,
+    )
+    cycles = 0
+    pauses = []
+
+    def run_demo_cycle(_source):
+        nonlocal cycles
+        cycles += 1
+        if cycles == 2:
+            module.sweep_running = False
+        return result
+
+    async def sleep(delay):
+        pauses.append(delay)
+
+    monkeypatch.setattr(module, "run_demo_sweep_cycle", run_demo_cycle)
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+
+    asyncio.run(module.run_sweep())
+
+    assert pauses == [expected_pause]
+
+
 def test_vna_info_retains_completed_segments_when_scan_fails(ui) -> None:
     module, _ = ui
     module._start_vna_diagnostics()
