@@ -23,11 +23,16 @@
         },
         {
             "name": "PyScript: lokal debuggen",
-            "type": "pwa-chrome",
+            "type": "debugpy",
             "request": "launch",
-            "url": "http://localhost:8001/",
-            "webRoot": "${workspaceFolder}",
-            "preLaunchTask": "Build wheel and start local server"
+            "module": "http.server",
+            "args": [
+                "8001"
+            ],
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "preLaunchTask": "Build wheel for local debug"
         }
     ]
 }

@@ -39,7 +39,7 @@ uv build --wheel
 Open <http://localhost:8001/> (or <http://localhost:8001/index.html>) in a browser.
 The first start takes a while as numpy, scipy and matplotlib have to be downloaded.
 Stop the server with `Ctrl-C`.
-In VS Code, choose **PyScript: lokal debuggen** in Run and Debug to build the wheel, start the server, and launch the browser.
+In VS Code, choose **PyScript: lokal debuggen** in Run and Debug to build the wheel and start the server using `.venv`, without opening a browser. Open the URL manually when needed; stopping the debug session stops the server.
 
 ## GitHub Pages
 
