@@ -4,7 +4,7 @@ The python code runs client side in the browser (Pyodide/WebAssembly).
 Locally it is served with the standard library web server `python -m http.server`.
 The approach is the same as in [magloop_field](https://github.com/petermaerki/magloop_field) (see its `readme_design.md`).
 
-An internet connection is required: PyScript, Pyodide, numpy, scipy and matplotlib are loaded from a CDN.
+An internet connection is required: PyScript, Pyodide, numpy and matplotlib are loaded from a CDN.
 
 ## Files
 
@@ -15,7 +15,7 @@ An internet connection is required: PyScript, Pyodide, numpy, scipy and matplotl
 | `resources/lazyload.py` | Helper which loads a html fragment into an element of `index.html`. |
 | `resources/page_vna.html` | Html fragment loaded into `div#page_vna`. |
 | `resources/styles.css` | Stylesheet used by `index.html`. |
-| `pyscript.toml` | PyScript config: packages (numpy, scipy, matplotlib, the wheel in `dist/`) and files copied into the browser file system. Every file read by python in the browser (e.g. `resources/*.html`, `resources/lazyload.py`) must be listed under `[files]`. |
+| `pyscript.toml` | PyScript config: packages (numpy, matplotlib, the wheel in `dist/`) and files copied into the browser file system. Every file read by python in the browser (e.g. `resources/*.html`, `resources/lazyload.py`) must be listed under `[files]`. |
 | `dist/magloop_vna-0.1.0-py3-none-any.whl` | The wheel which is installed in the browser. Created by `uv build --wheel`. |
 
 ## Installation
@@ -37,7 +37,7 @@ uv build --wheel
 ```
 
 Open <http://localhost:8001/> (or <http://localhost:8001/index.html>) in a browser.
-The first start takes a while as numpy, scipy and matplotlib have to be downloaded.
+The first start takes a while as numpy and matplotlib have to be downloaded.
 Stop the server with `Ctrl-C`.
 In VS Code, choose **PyScript: lokal debuggen** in Run and Debug to build the wheel and start the server using `.venv`, without opening a browser. Open the URL manually when needed; stopping the debug session stops the server.
 

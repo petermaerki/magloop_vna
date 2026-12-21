@@ -163,6 +163,39 @@ def test_recorded_resonance(name: str, expected_hz: float, tolerance_hz: float) 
     )
 
 
+def test_recorded_delay_fit_converges_near_scipy_reference() -> None:
+    path = RAW_DATA / "F4WDO_magl_15m.s1p"
+    if not path.is_file():
+        pytest.skip("recorded measurement not available")
+
+    results = scan_recording(path)
+
+    assert results[2].state_after == ScanState.GOOD_SCAN
+    assert results[2].tau_s == pytest.approx(6.304858443240079e-08, abs=5e-12)
+    assert results[2].f_res == pytest.approx(21112863.798791934, abs=2)
+
+
+def test_recorded_search_runs_without_scipy() -> None:
+    path = RAW_DATA / "F4WDO_magl_15m.s1p"
+    if not path.is_file():
+        pytest.skip("recorded measurement not available")
+    script = """
+import sys
+from pathlib import Path
+sys.modules["scipy"] = None
+from resources.test_recordings import scan_recording
+from magloop_vna.vna_scan_peter import ScanState
+assert scan_recording(Path(sys.argv[1]))[-1].state_after == ScanState.GOOD_SCAN
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
 def test_provided_recording_remains_stable_over_25_scans() -> None:
     path = RAW_DATA / "20261210_2101_pcb_ug_tisch_unterkoppelt.s1p"
     if not path.is_file():

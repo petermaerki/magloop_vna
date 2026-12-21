@@ -68,7 +68,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.optimize import least_squares
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +350,85 @@ def _resolved_circle(
     return f_res, bloaded
 
 
+def _fit_circle_and_delay(
+    corrected: np.ndarray,
+    offset: np.ndarray,
+    center: complex,
+    radius: float,
+    low_ns: float,
+    high_ns: float,
+) -> tuple[float | None, bool]:
+    """Fit the circle and bounded delay with damped Gauss-Newton steps."""
+    if not low_ns <= 0 <= high_ns:
+        raise ValueError("Previous delay is outside the initial delay bounds")
+
+    # Scale the delay to units of 10 ns, matching the other fit parameters.
+    params = np.array([center.real, center.imag, radius, 0.0])
+    lower = np.array([-np.inf, -np.inf, 0.0, low_ns / 10])
+    upper = np.array([np.inf, np.inf, np.inf, high_ns / 10])
+    angular_offset = 4.0 * np.pi * offset * 10
+    damping = 1e-3
+
+    def evaluate(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        rotated = corrected * np.exp(1j * angular_offset * values[3])
+        delta = rotated - complex(values[0], values[1])
+        distance = np.abs(delta)
+        direction = np.divide(
+            delta, distance, out=np.zeros_like(delta), where=distance > 0
+        )
+        residual = distance - values[2]
+        jacobian = np.column_stack((
+            -direction.real,
+            -direction.imag,
+            -np.ones(len(delta)),
+            (np.conj(direction) * (1j * angular_offset * rotated)).real,
+        ))
+        return residual, jacobian
+
+    residual, jacobian = evaluate(params)
+    cost = float(residual @ residual) / 2
+    for _ in range(200):
+        gradient = jacobian.T @ residual
+        projected_gradient = gradient.copy()
+        projected_gradient[(params <= lower) & (gradient > 0)] = 0
+        projected_gradient[(params >= upper) & (gradient < 0)] = 0
+        if np.max(np.abs(projected_gradient)) < 1e-12:
+            break
+        step, _, _, _ = np.linalg.lstsq(
+            np.vstack((jacobian, math.sqrt(damping) * np.eye(4))),
+            np.concatenate((-residual, np.zeros(4))),
+            rcond=None,
+        )
+        trial = np.clip(params + step, lower, upper)
+        trial_residual, trial_jacobian = evaluate(trial)
+        trial_cost = float(trial_residual @ trial_residual) / 2
+        if trial_cost < cost:
+            improvement = cost - trial_cost
+            step_size = np.linalg.norm(trial - params)
+            params, residual, jacobian = trial, trial_residual, trial_jacobian
+            previous_cost, cost = cost, trial_cost
+            damping = max(damping / 3, 1e-15)
+            if (
+                improvement < 1e-10 * previous_cost
+                or step_size < 1e-10 * (1e-10 + np.linalg.norm(params))
+            ):
+                break
+        else:
+            if (
+                np.linalg.norm(trial - params) < 1e-10 * (1e-10 + np.linalg.norm(params))
+                and np.max(np.abs(projected_gradient)) < 1e-10
+            ):
+                break
+            damping *= 10
+    else:
+        raise ValueError("Delay fit did not converge within 200 iterations")
+
+    limited = params[3] <= lower[3] or params[3] >= upper[3]
+    if np.linalg.matrix_rank(jacobian) < 4:
+        return None, bool(limited)
+    return float(params[3] * 10), bool(limited)
+
+
 def _refine_tau(
     grid: np.ndarray, gamma_grid: np.ndarray, previous_tau: float, initial_tau: float
 ) -> tuple[float | None, bool]:
@@ -375,28 +453,12 @@ def _refine_tau(
         # A constant rotation is absorbed by the center; fit the delay in ns.
         offset = (grid - np.mean(grid)) * 1e-9
 
-        def residual(parameters: np.ndarray) -> np.ndarray:
-            rotated = corrected * np.exp(1j * 4.0 * np.pi * offset * parameters[3])
-            return np.abs(rotated - complex(parameters[0], parameters[1])) - parameters[2]
-
-        fit = least_squares(
-            residual,
-            [center.real, center.imag, radius, 0.0],
-            bounds=([-np.inf, -np.inf, 0, low_ns], [np.inf, np.inf, np.inf, high_ns]),
-            x_scale=[1, 1, 1, 10],
-            max_nfev=200,
-            gtol=1e-12,
-            ftol=1e-10,
-            xtol=1e-10,
+        change_ns, limit_reached = _fit_circle_and_delay(
+            corrected, offset, center, radius, low_ns, high_ns
         )
-        if not fit.success:
-            logger.warning("Could not refine resonance delay: %s", fit.message)
-            return None, False
-        limit_reached = bool(fit.active_mask[3])
-        if np.linalg.matrix_rank(fit.jac) < 4:
+        if change_ns is None:
             logger.info("Cannot estimate delay from a rank-deficient circle fit")
             return None, limit_reached
-        change_ns = float(fit.x[3])
         fitted_tau = previous_tau + change_ns * 1e-9
         candidate = previous_tau + _TAU_ADJUSTMENT_FRACTION * change_ns * 1e-9
         if not math.isfinite(fitted_tau) or not math.isfinite(candidate):

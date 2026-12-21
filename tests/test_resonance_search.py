@@ -1,6 +1,5 @@
 import warnings
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -334,7 +333,15 @@ def test_joint_delay_fit_follows_even_statistically_uncertain_change() -> None:
     refined, limited = vna_scan_peter._refine_tau(frequencies, gamma, 50e-9, 50e-9)
     assert refined is not None
     assert not limited
-    assert 49e-9 < refined < 50e-9
+    assert refined == pytest.approx(49.171511475e-9, abs=1e-12)
+
+
+def test_joint_delay_fit_rejects_rank_deficient_input() -> None:
+    gamma = 0.5 + 0.3 * np.exp(1j * np.linspace(0, 3, 8))
+
+    assert vna_scan_peter._fit_circle_and_delay(
+        gamma, np.zeros(8), 0.5 + 0j, 0.3, -10, 10
+    ) == (None, False)
 
 
 def test_joint_delay_fit_keeps_previous_delay_for_four_points(caplog) -> None:
@@ -348,10 +355,13 @@ def test_joint_delay_fit_keeps_previous_delay_for_four_points(caplog) -> None:
 def test_joint_delay_fit_reports_optimizer_failure(monkeypatch, caplog) -> None:
     frequencies = np.linspace(6_900_000, 7_300_000, 8)
     gamma = 0.5 + 0.3 * np.exp(1j * np.linspace(0, 3, 8))
-    result = SimpleNamespace(success=False, message="iteration limit")
-    monkeypatch.setattr(vna_scan_peter, "least_squares", lambda *args, **kwargs: result)
 
-    assert vna_scan_peter._refine_tau(frequencies, gamma, 10e-9, 10e-9) == (None, False)
+    def fail_fit(*args):
+        raise ValueError("iteration limit")
+
+    monkeypatch.setattr(vna_scan_peter, "_fit_circle_and_delay", fail_fit)
+    with caplog.at_level("WARNING", logger=vna_scan_peter.__name__):
+        assert vna_scan_peter._refine_tau(frequencies, gamma, 10e-9, 10e-9) == (None, False)
     assert "iteration limit" in caplog.text
 
 

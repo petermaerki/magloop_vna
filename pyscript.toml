@@ -2,7 +2,6 @@ name = "magloop_vna"
 description = "magloop_vna"
 packages = [
     "numpy",
-    "scipy",
     "matplotlib",
     "./dist/magloop_vna-0.1.0-py3-none-any.whl",
 ]
