@@ -126,7 +126,7 @@ def test_capture_restarts_with_a_complete_new_segmented_sweep(
         if module.latest_measurement is not None:
             displayed.append(len(module.latest_measurement.frequencies_hz))
             displayed_ranges.append(
-                module.smith_chart_svg.call_args.kwargs["frequency_range_hz"]
+                module.smith_chart_data.call_args.kwargs["frequency_range_hz"]
             )
         if (
             timing == "between_segments"
@@ -176,7 +176,7 @@ def test_sweep_restarts_without_fixed_delay_and_yields_to_other_tasks(
     ui, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module, _ = ui
-    module.settings_ui.pause_between_scans = 0
+    module.settings_ui.pause_between_good_scans = 0
     sweeps = 0
     yielded = []
 
@@ -223,13 +223,22 @@ def test_sweep_restarts_without_fixed_delay_and_yields_to_other_tasks(
 
 
 @pytest.mark.parametrize(
-    ("pause_ms", "state", "expected_seconds"),
-    [(0, ScanState.GOOD_SCAN, 0), (300, ScanState.GOOD_SCAN, 0.3),
-     (1500, ScanState.GOOD_SCAN, 1.5), (0, ScanState.PARK_SCAN, 1.0),
-     (1500, ScanState.PARK_SCAN, 1.5)],
+    ("pause_ms", "before", "after", "expected_seconds"),
+    [
+        (0, ScanState.GOOD_SCAN, ScanState.GOOD_SCAN, 0),
+        (300, ScanState.GOOD_SCAN, ScanState.GOOD_SCAN, 0.3),
+        (1500, ScanState.GOOD_SCAN, ScanState.GOOD_SCAN, 1.5),
+        (300, ScanState.INITIAL_SCAN, ScanState.ZOOM_SCAN, 0),
+        (300, ScanState.ZOOM_SCAN, ScanState.GOOD_SCAN, 0),
+        (300, ScanState.GOOD_SCAN, ScanState.INITIAL_SCAN, 0),
+        (0, ScanState.PARK_SCAN, ScanState.PARK_SCAN, 1.0),
+        (1500, ScanState.PARK_SCAN, ScanState.PARK_SCAN, 1.0),
+        (300, ScanState.PARK_SCAN, ScanState.INITIAL_SCAN, 0),
+        (300, None, None, 0),
+    ],
 )
-def test_sweep_waits_for_configured_pause_between_complete_scans(
-    ui, monkeypatch, pause_ms, state, expected_seconds
+def test_sweep_waits_only_between_good_or_park_scans(
+    ui, monkeypatch, pause_ms, before, after, expected_seconds
 ) -> None:
     module, _ = ui
     waits = []
@@ -240,13 +249,13 @@ def test_sweep_waits_for_configured_pause_between_complete_scans(
         scans += 1
         if scans == 2:
             module.sweep_running = False
-        return SimpleNamespace(state_before=state, state_after=state)
+        return None if before is None else SimpleNamespace(state_before=before, state_after=after)
 
     async def wait(seconds, _stop_event):
         waits.append(seconds)
 
     module.demo_source = object()
-    module.settings_ui.pause_between_scans = pause_ms
+    module.settings_ui.pause_between_good_scans = pause_ms
     monkeypatch.setattr(module, "run_demo_sweep_cycle", scan)
     monkeypatch.setattr(module, "wait_between_scans", wait)
 
@@ -285,8 +294,11 @@ def test_pause_expires_and_new_sweep_gets_a_fresh_stop_event(ui, monkeypatch) ->
         await original_wait(seconds, event)
 
     module.demo_source = object()
-    module.settings_ui.pause_between_scans = 60_000
-    monkeypatch.setattr(module, "run_demo_sweep_cycle", lambda _: None)
+    module.settings_ui.pause_between_good_scans = 60_000
+    monkeypatch.setattr(
+        module, "run_demo_sweep_cycle",
+        lambda _: SimpleNamespace(state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN),
+    )
     monkeypatch.setattr(module, "wait_between_scans", wait)
 
     async def run():
@@ -342,7 +354,7 @@ def test_stopping_mid_sweep_does_not_save_partial_calibration(
     assert len(module.latest_measurement.frequencies_hz) == module.calibration_grid()[0].points
     assert module.latest_frequency_range_hz == (100_000, 100_000_000)
     module.update_smith_chart()
-    assert module.smith_chart_svg.call_args.kwargs["frequency_range_hz"] == (
+    assert module.smith_chart_data.call_args.kwargs["frequency_range_hz"] == (
         100_000,
         100_000_000,
     )
@@ -624,14 +636,14 @@ def test_search_passes_only_good_circle_to_chart(
     module.vna_sweep_supported = True
     asyncio.run(asyncio.wait_for(module.run_sweep(), timeout=3))
 
-    assert module.smith_chart_svg.call_args.kwargs["resonance"] is (
+    assert module.smith_chart_data.call_args.kwargs["resonance"] is (
         result if has_model else None
     )
     if has_model:
         element("short_show").checked = True
         module.show_calibration_measurement(None)
-        assert module.smith_chart_svg.call_args.kwargs["resonance"] is result
-        assert module.smith_chart_svg.call_args.args[1] == {
+        assert module.smith_chart_data.call_args.kwargs["resonance"] is result
+        assert module.smith_chart_data.call_args.args[1] == {
             "short": module.calibration_measurements["short"]
         }
     module.reset_calibrations()
@@ -648,12 +660,12 @@ def test_invalid_resonance_model_reports_error_and_shows_measurements(ui) -> Non
             raise ValueError("invalid fit")
         return "<svg/>"
 
-    module.smith_chart_svg.side_effect = render
+    module.smith_chart_data.side_effect = render
     module.update_smith_chart()
     assert "invalid fit" in element("resonance_status").innerText
     assert element("smith_chart_plot").innerHTML == "<svg/>"
-    assert module.smith_chart_svg.call_args.kwargs["frequencies_hz"] == (1, 2)
-    module.smith_chart_svg.side_effect = None
+    assert module.smith_chart_data.call_args.kwargs["frequencies_hz"] == (1, 2)
+    module.smith_chart_data.side_effect = None
     element("search_resonance").checked = False
     module.update_smith_chart()
     assert element("resonance_status").innerText == "Resonance search paused."

@@ -1,0 +1,279 @@
+import json
+import math
+import shutil
+from pathlib import Path
+from xml.etree import ElementTree
+
+import pytest
+from resources.calibration_sweep import CalibrationMeasurement
+from resources.smith_chart import smith_chart_data, smith_chart_svg
+from resources.test_recordings import scan_recording
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def page():
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if chrome is None:
+        pytest.skip("Chrome or Chromium is required for SVG chart tests")
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True, executable_path=chrome)
+        page = browser.new_page(viewport={"width": 1200, "height": 1000})
+        page.set_content('<div id="smith_chart_plot" style="width:900px"></div>')
+        page.add_script_tag(path=str(ROOT / "resources/swr_chart.js"))
+        page.add_script_tag(path=str(ROOT / "resources/live_svg_chart.js"))
+        yield page
+        browser.close()
+
+
+@pytest.fixture
+def results():
+    names = (
+        "20260820_1739_baby_swr_1p6_330grad_7MHz.s1p",
+        "20260820_1754_baby_swr_1p5_330grad_21MHz.s1p",
+    )
+    return [scan_recording(ROOT / "test_data_raw" / name)[-1] for name in names]
+
+
+def render(page, data):
+    page.evaluate(
+        "data => window.updateLiveSvgChart(document.getElementById('smith_chart_plot'), data)",
+        data,
+    )
+
+
+def test_payload_matches_existing_resonance_metadata(results):
+    result = results[0]
+    root = ElementTree.fromstring(smith_chart_svg(resonance=result))
+    group = root.find(".//*[@id='resonance-hover-swr-points']")
+    assert group is not None
+    expected = json.loads(group.attrib["data-resonance-model"])
+    data = json.loads(smith_chart_data(resonance=result))
+    assert data["points"] == expected["points"]
+    for key in ("center", "radius", "theta", "fres", "bloaded"):
+        assert data["model"][key] == expected[key]
+    assert data["model"]["coupling"] == pytest.approx(
+        data["model"]["radius"] / abs(data["model"]["center"][0])
+    )
+
+
+def test_svg_is_reused_and_tooltips_stay_linked(page, results):
+    first = smith_chart_data(resonance=results[0])
+    second = smith_chart_data(resonance=results[1])
+    render(page, first)
+    page.evaluate(
+        """() => {
+            window.originalRoot = document.querySelector('#smith_chart_plot > div');
+            window.originalSmith = document.querySelector('svg[aria-label="Smith chart"]');
+            window.originalSWR = document.querySelector('svg[aria-label="SWR chart"]');
+        }"""
+    )
+    page.locator('[data-smith-hit="point"]').nth(3).hover()
+    swr = page.locator('svg[aria-label="SWR chart"] g[visibility="visible"] text')
+    expected_frequency = results[0].grid[3] / 1e6
+    assert swr.all_text_contents()[0] == f"f = {expected_frequency:.6f} MHz"
+    assert swr.all_text_contents()[1].startswith("Measured SWR = ")
+
+    render(page, second)
+    assert page.evaluate(
+        """() => document.querySelector('#smith_chart_plot > div') === window.originalRoot
+            && document.querySelector('svg[aria-label="Smith chart"]') === window.originalSmith
+            && document.querySelector('svg[aria-label="SWR chart"]') === window.originalSWR"""
+    )
+    assert swr.count() == 0
+    page.locator('[data-hit="point"]').nth(3).hover()
+    smith = page.locator('svg[aria-label="Smith chart"] g[visibility="visible"] text')
+    assert smith.all_text_contents()[0] == f"f = {results[1].grid[3] / 1e6:.6f} MHz"
+    assert smith.all_text_contents()[1].startswith("Measured Z (rotated) = ")
+
+
+def test_park_calibration_and_empty_states_clear_resonance(page, results):
+    render(page, smith_chart_data(resonance=results[0]))
+    calibration = CalibrationMeasurement((100_000, 100_000_000), (-.5 + .1j, .5 - .1j))
+    data = smith_chart_data(
+        live=(0j, .1j), frequencies_hz=(100_000, 110_000),
+        calibrations={"short": calibration}, park_scan=True,
+    )
+    render(page, data)
+    assert page.locator("#park-swr-area").get_attribute("visibility") == "visible"
+    assert page.locator("#park_scan_help").get_attribute("href") == "./description.html#park_scan"
+    assert page.locator('[data-smith-hit="point"]').count() == 0
+    assert page.locator('[data-hit="point"]').count() == 0
+    assert page.locator("#resonance-coupling-help-anchor").bounding_box() is None
+    labels = page.locator('svg[aria-label="SWR chart"] text').all_text_contents()
+    assert "0.1" in labels and "100.0" in labels
+
+    render(page, smith_chart_data())
+    assert page.locator("#park-swr-area").get_attribute("visibility") == "hidden"
+    assert not page.locator("#park_scan_help").is_visible()
+    assert page.locator("#resonance-coupling-help-anchor").bounding_box() is None
+
+
+def test_bars_show_current_resonance_values(page, results):
+    target = 7_100_000
+    serialized = smith_chart_data(resonance=results[0], target_frequency_hz=target)
+    model = json.loads(serialized)["model"]
+    render(page, serialized)
+    texts = page.locator("#smith_chart_plot svg").nth(2).locator("text").all_text_contents()
+    difference = (model["fres"] - target) / 1e6
+    assert f'Kc = {model["coupling"]:.2f}' in texts
+    assert f'Δf = {"−" if difference < 0 else "+"}{abs(difference):.6f} MHz' in texts
+    assert f"{target / 1e6:.6f}" in texts
+    with pytest.raises(ValueError, match="Target resonance"):
+        smith_chart_data(resonance=results[0], target_frequency_hz=math.nan)
+
+
+def test_calibration_paths_are_reused_and_invalidated(page, results):
+    calibration = CalibrationMeasurement(
+        (100_000, 50_000_000, 100_000_000), (-.5 + .1j, .2j, .5 - .1j)
+    )
+    data = smith_chart_data(calibrations={"short": calibration}, resonance=results[0])
+    render(page, data)
+    page.evaluate(
+        """() => {
+            window.smithCalibration = document.querySelector('[data-layer="smith-calibrations"] path');
+            window.swrCalibration = document.querySelector('[data-layer="swr-calibrations"] path');
+        }"""
+    )
+    render(page, data)
+    assert page.evaluate(
+        """() => document.querySelector('[data-layer="smith-calibrations"] path') === window.smithCalibration
+            && document.querySelector('[data-layer="swr-calibrations"] path') === window.swrCalibration"""
+    )
+    wider = smith_chart_data(
+        calibrations={"short": calibration}, resonance=results[0],
+        frequency_range_hz=(50_000, 120_000_000),
+    )
+    render(page, wider)
+    assert page.evaluate(
+        """() => document.querySelector('[data-layer="smith-calibrations"] path') === window.smithCalibration
+            && document.querySelector('[data-layer="swr-calibrations"] path') !== window.swrCalibration"""
+    )
+    page.evaluate(
+        "window.swrCalibration = document.querySelector('[data-layer=\"swr-calibrations\"] path')"
+    )
+    changed = CalibrationMeasurement(
+        (100_000, 50_000_000, 100_000_000), (-.5 + .1j, .3j, .5 - .1j)
+    )
+    render(page, smith_chart_data(calibrations={"short": changed}, resonance=results[0]))
+    assert page.evaluate(
+        """() => document.querySelector('[data-layer="smith-calibrations"] path') !== window.smithCalibration
+            && document.querySelector('[data-layer="swr-calibrations"] path') !== window.swrCalibration"""
+    )
+    render(page, smith_chart_data(resonance=results[0]))
+    assert page.locator('[data-layer="smith-calibrations"] path').count() == 0
+    assert page.locator('[data-layer="swr-calibrations"] path').count() == 0
+
+
+def test_fine_scan_chart_does_not_duplicate_main_help_ids(page, results):
+    data = smith_chart_data(resonance=results[0])
+    render(page, data)
+    page.evaluate(
+        """data => {
+            const fine = document.createElement('div');
+            fine.id = 'fine_scan_chart';
+            document.body.prepend(fine);
+            window.updateLiveSvgChart(fine, data);
+        }""",
+        data,
+    )
+    for anchor in (
+        "resonance-coupling-help-anchor", "resonance-tuning-help-anchor",
+        "resonance-loaded-bandwidth", "resonance-bandwidth", "park_scan_help",
+    ):
+        assert page.locator(f"[id='{anchor}']").count() == 1
+        assert page.locator(f"#smith_chart_plot [id='{anchor}']").count() == 1
+    assert page.evaluate(
+        """() => {
+            const ids = [...document.querySelectorAll('clipPath')].map(node => node.id);
+            return ids.length === 4 && new Set(ids).size === 4;
+        }"""
+    )
+
+
+@pytest.mark.parametrize("width", [600, 1000])
+def test_chart_spacing_and_size_match_previous_display(page, results, width):
+    result = results[0]
+    page.evaluate(
+        """([svg, width]) => {
+            const reference = document.createElement('div');
+            reference.id = 'reference';
+            reference.style.width = `${width}px`;
+            reference.innerHTML = svg;
+            reference.querySelector('svg').style.width = '100%';
+            reference.querySelector('svg').style.height = 'auto';
+            document.body.appendChild(reference);
+            document.getElementById('smith_chart_plot').style.width = `${width}px`;
+        }""",
+        [smith_chart_svg(resonance=result), width],
+    )
+    render(page, smith_chart_data(resonance=result))
+    measured = page.evaluate(
+        """() => {
+            function measure(smith, swr, bar) {
+                const a = smith.getBoundingClientRect();
+                const b = swr.getBoundingClientRect();
+                const c = bar.getBoundingClientRect();
+                return {
+                    smithWidth: a.width, swrWidth: b.width,
+                    horizontalGap: b.left - a.right,
+                    verticalGap: c.top - Math.max(a.bottom, b.bottom),
+                };
+            }
+            const old = document.getElementById('reference');
+            const current = document.getElementById('smith_chart_plot');
+            return [
+                measure(old.querySelector('#axes_1 #line2d_1 path'),
+                    old.querySelector('#axes_2 > g:first-child path'),
+                    old.querySelector('#resonance-coupling-help-anchor path')),
+                measure(current.querySelector('svg[aria-label="Smith chart"] g[stroke="black"] path'),
+                    current.querySelector('svg[aria-label="SWR chart"] g[stroke="black"] path:last-child'),
+                    current.querySelector('#resonance-coupling-help-anchor')),
+            ];
+        }"""
+    )
+    previous, current = measured
+    for key in ("smithWidth", "swrWidth", "horizontalGap", "verticalGap"):
+        assert current[key] == pytest.approx(previous[key], abs=width * .025)
+
+
+def test_overlapping_svg_viewports_do_not_block_smith_points(page, results):
+    data = json.loads(smith_chart_data(resonance=results[0]))
+    data["points"][0][1:] = [.97, 0, 6]
+    render(page, json.dumps(data))
+    page.locator('[data-smith-hit="point"]').first.hover()
+    assert page.locator('svg[aria-label="Smith chart"] g[visibility="visible"] text').count() == 3
+    assert page.evaluate(
+        """() => {
+            const svg = document.querySelector('svg[aria-label="Smith chart"]');
+            const a = svg.getBoundingClientRect();
+            const b = svg.querySelector('g[visibility="visible"] rect').getBoundingClientRect();
+            return b.left >= a.left && b.right <= a.right && b.top >= a.top && b.bottom <= a.bottom;
+        }"""
+    )
+
+
+@pytest.mark.parametrize("width", [600, 1000])
+def test_chart_labels_remain_inside_viewports(page, results, width):
+    page.locator("#smith_chart_plot").evaluate("(node, width) => node.style.width = `${width}px`", width)
+    for data in (
+        smith_chart_data(resonance=results[0]),
+        smith_chart_data(live=(0j, .1j), frequencies_hz=(100_000, 110_000), park_scan=True),
+        smith_chart_data(),
+    ):
+        render(page, data)
+        outside = page.evaluate(
+            """() => [...document.querySelectorAll('#smith_chart_plot svg')].flatMap(svg => {
+                const bounds = svg.getBoundingClientRect();
+                return [...svg.querySelectorAll('text')]
+                    .filter(node => getComputedStyle(node).visibility === 'visible' && node.textContent)
+                    .filter(node => {
+                        const rect = node.getBoundingClientRect();
+                        return rect.left < bounds.left - 1 || rect.right > bounds.right + 1
+                            || rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1;
+                    }).map(node => node.textContent);
+            })"""
+        )
+        assert outside == []

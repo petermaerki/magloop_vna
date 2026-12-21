@@ -38,7 +38,7 @@ from resources.fine_resolution import (
 )
 from resources.overview_scan_s1p import F_START_HZ, F_STOP_HZ
 from resources.resonance_search import ResonanceSearch
-from resources.smith_chart import smith_chart_svg
+from resources.smith_chart import smith_chart_data
 from resources.sol_calibration import SolCalibration, apply_sol, calculate_sol
 from resources.vna_backend import UnsupportedVnaProtocolError, connect_vna
 from resources.vna_calibration_storage_ui import VnaCalibrationStorageUi
@@ -516,7 +516,9 @@ async def confirm_prototype_dialog(event) -> None:
     document.getElementById("prototype_dialog_error").innerText = ""
     update_prototype_standard_controls()
     try:
-        document.getElementById("smith_chart_plot").innerHTML = smith_chart_svg()
+        window.updateLiveSvgChart(
+            document.getElementById("smith_chart_plot"), smith_chart_data()
+        )
         update_bar_help_positions()
         name = prototype_pending_id.removeprefix("prototype_")
         completed = await calibration_save(name, remeasure=True)
@@ -610,7 +612,9 @@ async def restore_calibration(identity: str | None) -> None:
 
 def show_calibration() -> None:
     chart = document.getElementById("smith_chart")
-    document.getElementById("smith_chart_plot").innerHTML = smith_chart_svg()
+    window.updateLiveSvgChart(
+        document.getElementById("smith_chart_plot"), smith_chart_data()
+    )
     document.getElementById("coupling_bar_help").hidden = True
     document.getElementById("tuning_bar_help").hidden = True
     document.getElementById("loaded_bandwidth_help").hidden = True
@@ -682,7 +686,7 @@ def update_smith_chart() -> None:
         and resonance_search.state == ScanState.PARK_SCAN
     )
     try:
-        svg = smith_chart_svg(
+        chart_data = smith_chart_data(
             live, selected, frequencies_hz=frequencies, resonance=resonance,
             frequency_range_hz=latest_frequency_range_hz,
             park_scan=park_scan,
@@ -694,7 +698,7 @@ def update_smith_chart() -> None:
         document.getElementById("resonance_status").innerText = (
             f"Resonance display failed: {e}. Showing measured values."
         )
-        svg = smith_chart_svg(
+        chart_data = smith_chart_data(
             live, selected, frequencies_hz=frequencies,
             frequency_range_hz=latest_frequency_range_hz,
             park_scan=park_scan,
@@ -709,7 +713,7 @@ def update_smith_chart() -> None:
             )
     active = document.activeElement
     park_help_focused = active is not None and active.id == "park_scan_help"
-    document.getElementById("smith_chart_plot").innerHTML = svg
+    window.updateLiveSvgChart(document.getElementById("smith_chart_plot"), chart_data)
     update_bar_help_positions()
     if park_help_focused:
         park_help = document.getElementById("park_scan_help")
@@ -916,9 +920,9 @@ def change_good_pts(event) -> None:
     change_scan_option("good_pts")
 
 
-@when("input", "#pause_between_scans")
-def change_pause_between_scans(event) -> None:
-    change_scan_option("pause_between_scans")
+@when("input", "#pause_between_good_scans")
+def change_pause_between_good_scans(event) -> None:
+    change_scan_option("pause_between_good_scans")
 
 
 @when("click", "#reset_scan_options")
@@ -926,7 +930,7 @@ def reset_scan_options(event) -> None:
     for name, value in (
         ("step_ratio_initial", constants.STEP_RATIO_INITIAL),
         ("good_pts", constants.GOOD_PTS),
-        ("pause_between_scans", constants.PAUSE_BETWEEN_SCANS_MS),
+        ("pause_between_good_scans", constants.PAUSE_BETWEEN_GOOD_SCANS_MS),
     ):
         document.getElementById(name).value = str(value)
         change_scan_option(name)
@@ -1417,9 +1421,12 @@ async def measure_fine_scan(device: VnaDevice, calibration: SolCalibration) -> s
         frequencies.extend(segment_frequencies)
         values.extend(corrected)
         if current == 1 or current % 10 == 0 or current == total:
-            document.getElementById("fine_scan_chart").innerHTML = smith_chart_svg(
-                tuple(values), frequencies_hz=tuple(frequencies),
-                frequency_range_hz=(F_START_HZ, F_STOP_HZ),
+            window.updateLiveSvgChart(
+                document.getElementById("fine_scan_chart"),
+                smith_chart_data(
+                    tuple(values), frequencies_hz=tuple(frequencies),
+                    frequency_range_hz=(F_START_HZ, F_STOP_HZ),
+                ),
             )
 
     status.innerText = "Pausing the current sweep..."
@@ -1989,13 +1996,19 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                 await asyncio.sleep(1)
             else:
                 if sweep_running:
-                    pause = settings_ui.pause_between_scans / 1000
+                    pause = 0.0
                     if (
                         scan_result is not None
                         and scan_result.state_before == ScanState.PARK_SCAN
                         and scan_result.state_after == ScanState.PARK_SCAN
                     ):
-                        pause = max(pause, constants.PARK_SCAN_PAUSE_S)
+                        pause = constants.PARK_SCAN_PAUSE_S
+                    elif (
+                        scan_result is not None
+                        and scan_result.state_before == ScanState.GOOD_SCAN
+                        and scan_result.state_after == ScanState.GOOD_SCAN
+                    ):
+                        pause = settings_ui.pause_between_good_scans / 1000
                     await wait_between_scans(pause, stop_event)
     except Exception as e:
         capture_error = f"VNA sweep failed: {type(e).__name__}: {e}"
@@ -2088,15 +2101,15 @@ apply_setting("diagram_width", str(DIAGRAM_WIDTH_PX))
 apply_setting("target_resonance", str(TARGET_RESONANCE_MHZ))
 apply_setting("step_ratio_initial", str(constants.STEP_RATIO_INITIAL))
 apply_setting("good_pts", str(constants.GOOD_PTS))
-apply_setting("pause_between_scans", str(constants.PAUSE_BETWEEN_SCANS_MS))
+apply_setting("pause_between_good_scans", str(constants.PAUSE_BETWEEN_GOOD_SCANS_MS))
 document.getElementById("step_ratio_initial").min = str(constants.MIN_STEP_RATIO)
 document.getElementById("step_ratio_initial").max = str(constants.MAX_STEP_RATIO)
 document.getElementById("good_pts").min = str(constants.GOOD_PTS_MIN)
 document.getElementById("good_pts").max = str(constants.GOOD_PTS_MAX)
-document.getElementById("pause_between_scans").max = str(constants.MAX_PAUSE_BETWEEN_SCANS_MS)
+document.getElementById("pause_between_good_scans").max = str(constants.MAX_PAUSE_BETWEEN_GOOD_SCANS_MS)
 try:
     settings_restore_task = asyncio.get_running_loop().create_task(
-        settings_ui.restore(("step_ratio_initial", "good_pts", "pause_between_scans"))
+        settings_ui.restore(("step_ratio_initial", "good_pts", "pause_between_good_scans"))
     )
 except RuntimeError:
     settings_restore_task = None

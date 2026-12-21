@@ -5,6 +5,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
 from matplotlib.textpath import TextToPath
 from matplotlib.ticker import FuncFormatter
 from matplotlib.transforms import ScaledTranslation
+from numpy.typing import NDArray
 from resources import constants
 from resources.calibration_sweep import CalibrationMeasurement
 from resources.default import TARGET_RESONANCE_MHZ
@@ -172,6 +174,160 @@ def _add_model_tooltips(
     return svg[:root_end] + attributes + svg[root_end:]
 
 
+@dataclass(frozen=True)
+class _ResonanceDisplay:
+    grid: NDArray[np.float64]
+    corrected: NDArray[np.complex128]
+    center: complex
+    radius: float
+    frequency: float
+    loaded_bandwidth: float
+    intrinsic_bandwidth: float
+    coupling_factor: float
+
+
+def _resonance_display(resonance: ScanResult) -> _ResonanceDisplay:
+    grid = resonance.grid
+    if (
+        resonance.tau_s is None
+        or not math.isfinite(resonance.tau_s)
+        or len(grid) < 4
+        or len(grid) != len(resonance.gamma)
+        or not np.all(np.isfinite(grid))
+        or not np.all(np.diff(grid) > 0)
+        or not np.all(np.isfinite(resonance.gamma))
+    ):
+        raise ValueError("Invalid resonance measurement for display")
+    corrected = resonance.gamma * np.exp(1j * 4 * np.pi * grid * resonance.tau_s)
+    try:
+        center, radius = _fit_circle(corrected)
+    except np.linalg.LinAlgError as e:
+        raise ValueError("Could not fit the resonance circle") from e
+    if not (
+        math.isfinite(center.real)
+        and math.isfinite(center.imag)
+        and math.isfinite(radius)
+        and radius > 0
+        and abs(center) > 0
+    ):
+        raise ValueError("Could not calculate a valid resonance circle")
+    try:
+        f_res, bloaded = _compute_fres_bloaded(grid, corrected)
+        bint = _intrinsic_bandwidth(center, radius, bloaded)
+    except np.linalg.LinAlgError as e:
+        raise ValueError("Could not fit the resonance bandwidth") from e
+    if not (
+        math.isfinite(f_res)
+        and grid[0] <= f_res <= grid[-1]
+        and math.isfinite(bloaded)
+        and bloaded > 0
+        and math.isfinite(bint)
+        and bint > 0
+    ):
+        raise ValueError("Could not calculate a valid resonance circle")
+    coupling_factor = radius / abs(center)
+    if not math.isfinite(coupling_factor):
+        raise ValueError("Could not calculate a valid coupling factor")
+    corrected = corrected * (-center.conjugate() / abs(center))
+    return _ResonanceDisplay(
+        grid, corrected, complex(-abs(center), 0.0), radius,
+        f_res, bloaded, bint, coupling_factor,
+    )
+
+
+def _validate_display_inputs(
+    live: Sequence[complex] | None,
+    frequencies_hz: Sequence[int] | None,
+    frequency_range_hz: tuple[int, int] | None,
+) -> None:
+    if live is not None and (
+        frequencies_hz is None
+        or len(live) != len(frequencies_hz)
+        or len(frequencies_hz) < 2
+        or any(a >= b for a, b in zip(frequencies_hz, frequencies_hz[1:], strict=False))
+    ):
+        raise ValueError("Live S11 values require matching, increasing frequencies")
+    if frequency_range_hz is not None and not 0 < frequency_range_hz[0] < frequency_range_hz[1]:
+        raise ValueError("Frequency range must be positive and increasing")
+
+
+def smith_chart_data(
+    live: Sequence[complex] | None = None,
+    calibrations: Mapping[str, CalibrationMeasurement] | None = None,
+    *,
+    frequencies_hz: Sequence[int] | None = None,
+    frequency_range_hz: tuple[int, int] | None = None,
+    resonance: ScanResult | None = None,
+    park_scan: bool = False,
+    target_frequency_hz: float = TARGET_RESONANCE_MHZ * 1e6,
+) -> str:
+    """Serialize measurements and resonance data for the browser charts."""
+    _validate_display_inputs(live, frequencies_hz, frequency_range_hz)
+    display = _resonance_display(resonance) if resonance is not None else None
+    if display is not None:
+        if not math.isfinite(target_frequency_hz) or target_frequency_hz <= 0:
+            raise ValueError("Target resonance must be finite and positive")
+        low = target_frequency_hz - display.intrinsic_bandwidth
+        high = target_frequency_hz + display.intrinsic_bandwidth
+        if not (math.isfinite(low) and math.isfinite(high) and low < target_frequency_hz < high):
+            raise ValueError("Target resonance is outside the displayable frequency range")
+        magnitude = np.clip(np.abs(display.corrected), 0, 1 - 1e-12)
+        swrs = np.clip((1 + magnitude) / (1 - magnitude), 1, 6)
+        points = [
+            [float(f), float(value.real), float(value.imag), float(swr)]
+            for f, value, swr in zip(display.grid, display.corrected, swrs, strict=True)
+        ]
+        model = {
+            "center": [display.center.real, display.center.imag],
+            "radius": display.radius,
+            "theta": float(np.angle(-display.center)),
+            "fres": display.frequency,
+            "bloaded": display.loaded_bandwidth,
+            "bint": display.intrinsic_bandwidth,
+            "coupling": display.coupling_factor,
+        }
+    else:
+        values = live if live is not None else ()
+        freqs = frequencies_hz if live is not None and frequencies_hz is not None else ()
+        points = [
+            [
+                frequency,
+                value.real if math.isfinite(value.real) else None,
+                value.imag if math.isfinite(value.imag) else None,
+                swr if math.isfinite(swr) else None,
+            ]
+            for frequency, value, swr in zip(freqs, values, _swr_values(values), strict=True)
+        ]
+        model = None
+    calibration_data = []
+    for name, measurement in (calibrations or {}).items():
+        calibration_data.append({
+            "name": name,
+            "points": [
+                [
+                    frequency,
+                    value.real if math.isfinite(value.real) else None,
+                    value.imag if math.isfinite(value.imag) else None,
+                    swr if math.isfinite(swr) else None,
+                ]
+                for frequency, value, swr in zip(
+                    measurement.frequencies_hz,
+                    measurement.s11_raw,
+                    _swr_values(measurement.s11_raw),
+                    strict=True,
+                )
+            ],
+        })
+    return json.dumps({
+        "points": points,
+        "model": model,
+        "calibrations": calibration_data,
+        "frequencyRange": frequency_range_hz,
+        "park": park_scan,
+        "target": target_frequency_hz,
+    }, allow_nan=False, separators=(",", ":"))
+
+
 def smith_chart_svg(
     live: Sequence[complex] | None = None,
     calibrations: Mapping[str, CalibrationMeasurement] | None = None,
@@ -182,63 +338,13 @@ def smith_chart_svg(
     park_scan: bool = False,
     target_frequency_hz: float = TARGET_RESONANCE_MHZ * 1e6,
 ) -> str:
-    if live is not None and (
-        frequencies_hz is None
-        or len(live) != len(frequencies_hz)
-        or len(frequencies_hz) < 2
-        or any(a >= b for a, b in zip(frequencies_hz, frequencies_hz[1:], strict=False))
-    ):
-        raise ValueError("Live S11 values require matching, increasing frequencies")
-    if (
-        frequency_range_hz is not None
-        and not 0 < frequency_range_hz[0] < frequency_range_hz[1]
-    ):
-        raise ValueError("Frequency range must be positive and increasing")
+    _validate_display_inputs(live, frequencies_hz, frequency_range_hz)
     if resonance is not None:
-        grid = resonance.grid
-        if (
-            resonance.tau_s is None
-            or not math.isfinite(resonance.tau_s)
-            or len(grid) < 4
-            or len(grid) != len(resonance.gamma)
-            or not np.all(np.isfinite(grid))
-            or not np.all(np.diff(grid) > 0)
-            or not np.all(np.isfinite(resonance.gamma))
-        ):
-            raise ValueError("Invalid resonance measurement for display")
-        corrected = resonance.gamma * np.exp(1j * 4 * np.pi * grid * resonance.tau_s)
-        try:
-            center, radius = _fit_circle(corrected)
-        except np.linalg.LinAlgError as e:
-            raise ValueError("Could not fit the resonance circle") from e
-        if not (
-            math.isfinite(center.real)
-            and math.isfinite(center.imag)
-            and math.isfinite(radius)
-            and radius > 0
-            and abs(center) > 0
-        ):
-            raise ValueError("Could not calculate a valid resonance circle")
-        try:
-            f_res, bloaded = _compute_fres_bloaded(grid, corrected)
-            bint = _intrinsic_bandwidth(center, radius, bloaded)
-        except np.linalg.LinAlgError as e:
-            raise ValueError("Could not fit the resonance bandwidth") from e
-        if not (
-            math.isfinite(f_res)
-            and grid[0] <= f_res <= grid[-1]
-            and math.isfinite(bloaded)
-            and bloaded > 0
-            and math.isfinite(bint)
-            and bint > 0
-        ):
-            raise ValueError("Could not calculate a valid resonance circle")
-        coupling_factor = radius / abs(center)
-        if not math.isfinite(coupling_factor):
-            raise ValueError("Could not calculate a valid coupling factor")
-        rotation = -center.conjugate() / abs(center)
-        corrected = corrected * rotation
-        center = complex(-abs(center), 0.0)
+        display = _resonance_display(resonance)
+        grid, corrected = display.grid, display.corrected
+        center, radius = display.center, display.radius
+        f_res, bloaded = display.frequency, display.loaded_bandwidth
+        bint, coupling_factor = display.intrinsic_bandwidth, display.coupling_factor
         theta_res = float(np.angle(-center))
         theta = np.linspace(0, 2 * np.pi, 300)
         f_dense = np.linspace(grid[0], grid[-1], 500)

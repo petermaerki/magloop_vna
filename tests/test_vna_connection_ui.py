@@ -870,18 +870,18 @@ def test_vna_park_scan_uses_fixed_range_and_returns_to_initial(ui) -> None:
     device = SimpleNamespace(sweep=sweep)
     asyncio.run(module.run_sweep_cycle(device))
     assert module.resonance_search.state == ScanState.PARK_SCAN
-    assert module.smith_chart_svg.call_args.kwargs["park_scan"]
+    assert module.smith_chart_data.call_args.kwargs["park_scan"]
     asyncio.run(module.run_sweep_cycle(device))
     assert scans[-1] == (100_000, 110_000, 11)
     assert module.resonance_search.state == ScanState.INITIAL_SCAN
-    assert not module.smith_chart_svg.call_args.kwargs["park_scan"]
+    assert not module.smith_chart_data.call_args.kwargs["park_scan"]
     assert element("scan_info").innerText == "001_park_scan_11pts_1_seg_0.1MHz_0.11_MHz"
     assert [entry["scan"] for entry in module.scan_history] == ["initial_scan", "park_scan"]
 
 
 @pytest.mark.parametrize(
     ("state_after", "expected_pause"),
-    [(ScanState.PARK_SCAN, 1.0), (ScanState.INITIAL_SCAN, 0.3)],
+    [(ScanState.PARK_SCAN, 1.0), (ScanState.INITIAL_SCAN, 0)],
 )
 def test_sweep_loop_pauses_only_after_successful_park_scan(
     ui, monkeypatch, state_after, expected_pause

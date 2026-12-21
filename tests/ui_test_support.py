@@ -38,7 +38,11 @@ def ui(monkeypatch: pytest.MonkeyPatch):
 
     js = ModuleType("js")
     js.document = SimpleNamespace(getElementById=element, activeElement=None)
-    js.window = SimpleNamespace(navigator=SimpleNamespace(), clearPyScriptErrors=MagicMock())
+    js.window = SimpleNamespace(
+        navigator=SimpleNamespace(),
+        clearPyScriptErrors=MagicMock(),
+        updateLiveSvgChart=lambda target, data: setattr(target, "innerHTML", data),
+    )
     pyscript = ModuleType("pyscript")
     pyscript.when = lambda *args: lambda function: function
     pyodide = ModuleType("pyodide")
@@ -58,7 +62,7 @@ def ui(monkeypatch: pytest.MonkeyPatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     element("search_resonance").checked = True
-    module.smith_chart_svg = MagicMock(return_value="<svg/>")
+    module.smith_chart_data = MagicMock(return_value="<svg/>")
     return module, element
 
 

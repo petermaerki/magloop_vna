@@ -9,6 +9,9 @@ from typing import Any
 
 from resources import constants
 
+# Keep the existing IndexedDB key so saved preferences survive the rename.
+_STORAGE_KEYS = {"pause_between_good_scans": "pause_between_scans"}
+
 
 class VnaSettingsUi:
     def __init__(
@@ -26,7 +29,7 @@ class VnaSettingsUi:
         self.errors: dict[str, str] = {}
         self.step_ratio_initial = constants.STEP_RATIO_INITIAL
         self.good_pts = constants.GOOD_PTS
-        self.pause_between_scans = constants.PAUSE_BETWEEN_SCANS_MS
+        self.pause_between_good_scans = constants.PAUSE_BETWEEN_GOOD_SCANS_MS
 
     def validate(self, name: str, value: str) -> None:
         if not isinstance(value, str):
@@ -62,10 +65,10 @@ class VnaSettingsUi:
                 or not constants.GOOD_PTS_MIN <= points <= constants.GOOD_PTS_MAX
             ):
                 raise ValueError(message)
-        elif name == "pause_between_scans":
+        elif name == "pause_between_good_scans":
             message = (
-                "PAUSE_BETWEEN_SCANS must be a whole number between 0 and "
-                f"{constants.MAX_PAUSE_BETWEEN_SCANS_MS} ms"
+                "PAUSE_BETWEEN_GOOD_SCANS must be a whole number between 0 and "
+                f"{constants.MAX_PAUSE_BETWEEN_GOOD_SCANS_MS} ms"
             )
             try:
                 pause = float(value)
@@ -74,7 +77,7 @@ class VnaSettingsUi:
             if (
                 not math.isfinite(pause)
                 or not pause.is_integer()
-                or not 0 <= pause <= constants.MAX_PAUSE_BETWEEN_SCANS_MS
+                or not 0 <= pause <= constants.MAX_PAUSE_BETWEEN_GOOD_SCANS_MS
             ):
                 raise ValueError(message)
         else:
@@ -93,8 +96,8 @@ class VnaSettingsUi:
             self.step_ratio_initial = float(value)
         elif name == "good_pts":
             self.good_pts = int(float(value))
-        elif name == "pause_between_scans":
-            self.pause_between_scans = int(float(value))
+        elif name == "pause_between_good_scans":
+            self.pause_between_good_scans = int(float(value))
 
     def report_errors(self) -> None:
         self.document.getElementById("settings_storage_status").innerText = " ".join(
@@ -121,7 +124,7 @@ class VnaSettingsUi:
         if self.revisions.get(name) != revision:
             return
         try:
-            await self.window.calibrationStore.saveSetting(name, value)
+            await self.window.calibrationStore.saveSetting(_STORAGE_KEYS.get(name, name), value)
         except Exception as error:
             message = f"{name} storage failed: {type(error).__name__}: {error}"
             print(message)
@@ -134,14 +137,14 @@ class VnaSettingsUi:
         self,
         names: tuple[str, ...] = (
             "diagram_width", "target_resonance", "step_ratio_initial", "good_pts",
-            "pause_between_scans",
+            "pause_between_good_scans",
         ),
     ) -> None:
         for name in names:
             if self.edits.get(name, 0):
                 continue
             try:
-                value = await self.window.calibrationStore.loadSetting(name)
+                value = await self.window.calibrationStore.loadSetting(_STORAGE_KEYS.get(name, name))
                 if self.edits.get(name, 0):
                     continue
                 if value is not None and value != "":

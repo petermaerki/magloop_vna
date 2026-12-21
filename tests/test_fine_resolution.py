@@ -227,7 +227,7 @@ def test_fine_scan_pauses_and_resumes_running_sweep(ui, monkeypatch) -> None:
     data, filename = module.window.calibrationFiles.saveS1p.call_args.args
     assert filename == "antenna_xy.s1p"
     assert len(data.splitlines()) == 20_201
-    chart_calls = module.smith_chart_svg.call_args_list
+    chart_calls = module.smith_chart_data.call_args_list
     assert len(chart_calls) == 21
     for call, count in zip(chart_calls, [1, *range(10, 201, 10)], strict=True):
         assert len(call.args[0]) == count * 101

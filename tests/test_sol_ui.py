@@ -1,4 +1,5 @@
 import asyncio
+import json
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,7 +8,6 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
 from resources import smith_chart
 from resources.calibration_sweep import (
     CalibrationMeasurement,
@@ -62,7 +62,7 @@ def test_live_checkbox_opens_dialog_and_cancel_keeps_actual_state(
     assert label.hidden == (not already_saved)
     assert module.prototype_pending_id is None
     assert not module.sweep_running
-    module.smith_chart_svg.assert_not_called()
+    module.smith_chart_data.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -227,7 +227,7 @@ def test_demo_uses_recorded_data_without_changing_real_calibration(
     )
     element("short_show").checked = True
     module.update_smith_chart()
-    assert module.smith_chart_svg.call_args.args[1] == {
+    assert module.smith_chart_data.call_args.args[1] == {
         "short": module.demo_measurements["short"]
     }
 
@@ -572,7 +572,7 @@ def test_vna_info_toggles_actual_device_information(ui) -> None:
         assert "FW: 1.2.3. SN: 12345." in element("serial_device_info").innerText
     assert module.web_serial is None
     assert not module.sweep_running
-    module.smith_chart_svg.assert_not_called()
+    module.smith_chart_data.assert_not_called()
 
 
 @pytest.mark.parametrize("name", ["short", "open", "load"])
@@ -615,7 +615,7 @@ def test_dialog_waits_for_action_and_only_closes_on_success(
         )
         assert element("smith_chart").style.width == "100%"
         dialog.classList.add.assert_called_once_with("calibration-measuring")
-        module.smith_chart_svg.assert_called_once_with()
+        module.smith_chart_data.assert_called_once_with()
         assert element("prototype_dialog_ok").disabled
         assert not element("prototype_dialog_cancel").disabled
         dialog.close.assert_not_called()
@@ -836,11 +836,11 @@ def test_dialog_remeasures_full_grid_with_active_sol_and_preserves_old_data_on_f
             assert len(module.latest_measurement.frequencies_hz) == sum(
                 item.points for item in observed[:-1]
             )
-            assert module.smith_chart_svg.call_args.args[0] == (
+            assert module.smith_chart_data.call_args.args[0] == (
                 module.latest_measurement.s11_raw
             )
-            assert module.smith_chart_svg.call_args.kwargs["resonance"] is None
-            assert module.smith_chart_svg.call_args.kwargs["frequencies_hz"] == (
+            assert module.smith_chart_data.call_args.kwargs["resonance"] is None
+            assert module.smith_chart_data.call_args.kwargs["frequencies_hz"] == (
                 module.latest_measurement.frequencies_hz
             )
         if fail:
@@ -882,20 +882,20 @@ def test_calibration_preview_uses_raw_values_and_restores_correction(ui) -> None
     )
     module.latest_measurement = CalibrationMeasurement(frequencies, (0.4 + 0j,) * 2)
     module.update_sol_calibration()
-    assert module.smith_chart_svg.call_args.args[0] == pytest.approx((0.5 + 0j,) * 2)
+    assert module.smith_chart_data.call_args.args[0] == pytest.approx((0.5 + 0j,) * 2)
 
     module.prototype_pending_id = "prototype_short"
     module.prototype_dialog_busy = True
     module.latest_resonance = object()
     module.update_smith_chart()
-    assert module.smith_chart_svg.call_args.args[0] == (0.4 + 0j,) * 2
-    assert module.smith_chart_svg.call_args.kwargs["resonance"] is None
+    assert module.smith_chart_data.call_args.args[0] == (0.4 + 0j,) * 2
+    assert module.smith_chart_data.call_args.kwargs["resonance"] is None
     assert "raw S11" in element("calibration_status").innerText
 
     module.prototype_dialog_busy = False
     module.latest_resonance = None
     module.update_smith_chart()
-    assert module.smith_chart_svg.call_args.args[0] == pytest.approx((0.5 + 0j,) * 2)
+    assert module.smith_chart_data.call_args.args[0] == pytest.approx((0.5 + 0j,) * 2)
     assert "live S11 corrected" in element("calibration_status").innerText
 
 
@@ -912,10 +912,10 @@ def test_activation_text_edit_delete_and_remeasure_keep_overlays_raw(ui) -> None
     assert not element("calibration_text").readOnly
     assert not element("search_resonance").disabled
     assert "active" in element("calibration_status").innerText
-    live, overlays = module.smith_chart_svg.call_args.args
+    live, overlays = module.smith_chart_data.call_args.args
     assert live == pytest.approx((0.5 + 0j, 0.5 + 0j))
     assert overlays == {"short": short}
-    assert module.smith_chart_svg.call_args.kwargs["frequencies_hz"] == (1, 3)
+    assert module.smith_chart_data.call_args.kwargs["frequencies_hz"] == (1, 3)
 
     calibration = module.sol_calibration
     element("calibration_text").value = "updated description"
@@ -928,7 +928,7 @@ def test_activation_text_edit_delete_and_remeasure_keep_overlays_raw(ui) -> None
     assert module.sol_calibration is None
     assert element("search_resonance").disabled
     assert element("search_resonance").checked
-    assert module.smith_chart_svg.call_args.args[0] == (0.4 + 0j, 0.4 + 0j)
+    assert module.smith_chart_data.call_args.args[0] == (0.4 + 0j, 0.4 + 0j)
     replacement = CalibrationMeasurement((1, 3), (-1 + 0j, -1 + 0j))
 
     class Capture:
@@ -946,7 +946,7 @@ def test_activation_text_edit_delete_and_remeasure_keep_overlays_raw(ui) -> None
     assert module.calibration_measurements["short"] == replacement
     assert not element("calibration_text").readOnly
     assert "active" in element("calibration_status").innerText
-    assert module.smith_chart_svg.call_args.args[0] != (0.4 + 0j, 0.4 + 0j)
+    assert module.smith_chart_data.call_args.args[0] != (0.4 + 0j, 0.4 + 0j)
 
     module.set_serial_button(None)
     assert module.sol_calibration is None
@@ -954,19 +954,9 @@ def test_activation_text_edit_delete_and_remeasure_keep_overlays_raw(ui) -> None
     assert element("search_resonance").disabled
 
 
-def test_show_toggle_rescales_swr_frequency_axis(
-    ui, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_show_toggle_selects_calibration_data(ui) -> None:
     module, element = ui
-    figures = []
-
-    def make_figure(**kwargs):
-        figure = Figure(**kwargs)
-        figures.append(figure)
-        return figure
-
-    monkeypatch.setattr(smith_chart, "Figure", make_figure)
-    module.smith_chart_svg = smith_chart.smith_chart_svg
+    module.smith_chart_data = smith_chart.smith_chart_data
     module.latest_measurement = CalibrationMeasurement(
         (13_800_000, 14_200_000), (0j, 0j)
     )
@@ -974,13 +964,14 @@ def test_show_toggle_rescales_swr_frequency_axis(
         (100_000, 100_000_000), (1 + 0j, 1 + 0j)
     )
     module.show_calibration_measurement(None)
-    assert figures[-1].axes[1].get_xlim() == pytest.approx((13.8, 14.2))
+    assert json.loads(element("smith_chart_plot").innerHTML)["calibrations"] == []
     element("short_show").checked = True
     module.show_calibration_measurement(None)
-    assert figures[-1].axes[1].get_xlim() == pytest.approx((0.1, 100))
+    calibration = json.loads(element("smith_chart_plot").innerHTML)["calibrations"]
+    assert [point[0] for point in calibration[0]["points"]] == [100_000, 100_000_000]
     element("short_show").checked = False
     module.show_calibration_measurement(None)
-    assert figures[-1].axes[1].get_xlim() == pytest.approx((13.8, 14.2))
+    assert json.loads(element("smith_chart_plot").innerHTML)["calibrations"] == []
 
 
 @pytest.mark.parametrize("name", ["short", "open", "load"])
@@ -1021,7 +1012,7 @@ def test_calibration_and_correction_failures_are_visible(ui) -> None:
     assert module.sol_calibration is None
     assert element("search_resonance").disabled
     assert "calibration failed" in element("calibration_status").innerText
-    assert module.smith_chart_svg.call_args.args[0] == zero.s11_raw
+    assert module.smith_chart_data.call_args.args[0] == zero.s11_raw
 
     module.calibration_measurements.update(
         short=CalibrationMeasurement((1, 3), (-1 + 0j, -1 + 0j)),
@@ -1032,7 +1023,7 @@ def test_calibration_and_correction_failures_are_visible(ui) -> None:
     assert module.sol_calibration is not None
     assert not element("search_resonance").disabled
     assert "outside the calibration range" in element("calibration_status").innerText
-    assert module.smith_chart_svg.call_args.args[0] is None
+    assert module.smith_chart_data.call_args.args[0] is None
     module.latest_measurement = zero
     module.update_smith_chart()
     assert "active" in element("calibration_status").innerText
