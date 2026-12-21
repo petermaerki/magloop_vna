@@ -10,3 +10,4 @@ uv.lock
 src/magloop_vna/dataclasses_SAA2/
 vna_resonance_output/
 test_data_output/
+.vna_browser_test_profile/

@@ -10,12 +10,35 @@ from resources.calibration_sweep import (
     SweepSegment,
 )
 
-from magloop_vna.vna_scan_peter import ScanState
+from magloop_vna.utils import SweepConfig
+from magloop_vna.vna_scan_peter import ScanResult, ScanState
 from ui_test_support import (
     install_binary_v2_test_device,
     patch_vna_test_backend,
     ui as ui,
 )
+
+
+def make_scan_result(
+    state_before: ScanState,
+    state_after: ScanState,
+    *,
+    f_res: float | None,
+    bint_est: float | None,
+    circle_ok: bool,
+    tau_s: float | None,
+) -> ScanResult:
+    return ScanResult(
+        state_before=state_before,
+        state_after=state_after,
+        cfg=SweepConfig(1, 2, [1_500_000], [2_500_000], 2_500_000 / 1_500_000),
+        grid=np.array([1_500_000, 2_500_000]),
+        gamma=np.array([0.25 + 0j] * 2),
+        f_res=f_res,
+        tau_s=tau_s,
+        bint_est=bint_est,
+        circle_ok=circle_ok,
+    )
 
 
 @pytest.mark.parametrize(
@@ -153,6 +176,7 @@ def test_sweep_restarts_without_fixed_delay_and_yields_to_other_tasks(
     ui, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module, _ = ui
+    module.settings_ui.pause_between_scans = 0
     sweeps = 0
     yielded = []
 
@@ -196,6 +220,88 @@ def test_sweep_restarts_without_fixed_delay_and_yields_to_other_tasks(
     asyncio.run(run())
     assert sweeps == 2
     assert yielded == [True]
+
+
+@pytest.mark.parametrize(
+    ("pause_ms", "state", "expected_seconds"),
+    [(0, ScanState.GOOD_SCAN, 0), (300, ScanState.GOOD_SCAN, 0.3),
+     (1500, ScanState.GOOD_SCAN, 1.5), (0, ScanState.PARK_SCAN, 1.0),
+     (1500, ScanState.PARK_SCAN, 1.5)],
+)
+def test_sweep_waits_for_configured_pause_between_complete_scans(
+    ui, monkeypatch, pause_ms, state, expected_seconds
+) -> None:
+    module, _ = ui
+    waits = []
+    scans = 0
+
+    def scan(_source):
+        nonlocal scans
+        scans += 1
+        if scans == 2:
+            module.sweep_running = False
+        return SimpleNamespace(state_before=state, state_after=state)
+
+    async def wait(seconds, _stop_event):
+        waits.append(seconds)
+
+    module.demo_source = object()
+    module.settings_ui.pause_between_scans = pause_ms
+    monkeypatch.setattr(module, "run_demo_sweep_cycle", scan)
+    monkeypatch.setattr(module, "wait_between_scans", wait)
+
+    asyncio.run(module.run_sweep())
+
+    assert scans == 2
+    assert waits == [expected_seconds]
+
+
+def test_long_pause_stops_promptly_when_sweep_stops(ui) -> None:
+    module, _ = ui
+
+    async def run():
+        event = asyncio.Event()
+        module.sweep_running = True
+        module.sweep_stop_event = event
+        task = asyncio.create_task(module.wait_between_scans(1000, event))
+        await asyncio.sleep(0)
+        assert not task.done()
+        module.request_sweep_stop()
+        await asyncio.wait_for(task, timeout=1)
+        assert not module.sweep_running
+
+    asyncio.run(run())
+
+
+def test_pause_expires_and_new_sweep_gets_a_fresh_stop_event(ui, monkeypatch) -> None:
+    module, element = ui
+    entered = asyncio.Event()
+    events = []
+    original_wait = module.wait_between_scans
+
+    async def wait(seconds, event):
+        events.append(event)
+        entered.set()
+        await original_wait(seconds, event)
+
+    module.demo_source = object()
+    module.settings_ui.pause_between_scans = 60_000
+    monkeypatch.setattr(module, "run_demo_sweep_cycle", lambda _: None)
+    monkeypatch.setattr(module, "wait_between_scans", wait)
+
+    async def run():
+        await asyncio.wait_for(original_wait(0.01, asyncio.Event()), timeout=1)
+        for _ in range(2):
+            element("search_resonance").checked = True
+            entered.clear()
+            task = asyncio.create_task(module.run_sweep())
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            module.pause_resonance_search()
+            await asyncio.wait_for(task, timeout=1)
+        assert events[0] is not events[1]
+        assert all(event.is_set() for event in events)
+
+    asyncio.run(run())
 
 
 def test_stopping_mid_sweep_does_not_save_partial_calibration(
@@ -352,14 +458,13 @@ def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
     search = MagicMock()
     search.state.value = "initial_scan"
     search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
-    search.process.return_value = SimpleNamespace(
+    search.process.return_value = make_scan_result(
         state_before=state,
         state_after=state,
         f_res=frequency_hz,
         bint_est=bandwidth_hz,
         circle_ok=True,
         tau_s=0.0,
-        gamma=np.array([0.25 + 0j] * 2),
     )
     calls = []
     statuses = []
@@ -390,7 +495,7 @@ def test_search_starts_on_saved_calibration_and_discards_stale_cycle(
     module.vna_sweep_supported = True
     module.latest_frequency_range_hz = (100_000, 100_000_000)
 
-    asyncio.run(module.run_sweep())
+    asyncio.run(asyncio.wait_for(module.run_sweep(), timeout=3))
 
     assert len(calls) == 2
     search.process.assert_called_once()
@@ -421,14 +526,13 @@ def test_search_continues_when_text_is_edited_mid_scan(
     search = MagicMock()
     search.state.value = "initial_scan"
     search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
-    search.process.return_value = SimpleNamespace(
+    search.process.return_value = make_scan_result(
         state_before=ScanState.GOOD_SCAN,
         state_after=ScanState.GOOD_SCAN,
         f_res=14_123_456,
         bint_est=12_345,
         circle_ok=False,
         tau_s=None,
-        gamma=np.array([0.25 + 0j] * 2),
     )
     calls = []
 
@@ -455,7 +559,7 @@ def test_search_continues_when_text_is_edited_mid_scan(
     module.web_serial = object()
     install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
-    asyncio.run(module.run_sweep())
+    asyncio.run(asyncio.wait_for(module.run_sweep(), timeout=3))
 
     search.process.assert_called_once()
     assert len(calls) == 1
@@ -484,14 +588,13 @@ def test_search_passes_only_good_circle_to_chart(
         load=CalibrationMeasurement(frequencies, (0j,) * 2),
     )
     module.update_sol_calibration()
-    result = SimpleNamespace(
+    result = make_scan_result(
         state_before=ScanState.ZOOM_SCAN,
         state_after=state,
         f_res=2_000_000.0,
         bint_est=10_000.0,
         circle_ok=circle_ok,
         tau_s=0.0,
-        gamma=np.array([0.25 + 0j] * 2),
     )
     search = MagicMock()
     search.state.value = "zoom_scan"
@@ -519,7 +622,7 @@ def test_search_passes_only_good_circle_to_chart(
     module.web_serial = object()
     install_binary_v2_test_device(module)
     module.vna_sweep_supported = True
-    asyncio.run(module.run_sweep())
+    asyncio.run(asyncio.wait_for(module.run_sweep(), timeout=3))
 
     assert module.smith_chart_svg.call_args.kwargs["resonance"] is (
         result if has_model else None
@@ -599,10 +702,13 @@ def test_checkbox_restarts_initial_search(ui, monkeypatch, resume_before_stop) -
     new_search = MagicMock()
     new_search.state = ScanState.INITIAL_SCAN
     new_search.next_segments.return_value = (SweepSegment(1_500_000, 1_000_000, 2),)
-    new_search.process.return_value = SimpleNamespace(
+    new_search.process.return_value = make_scan_result(
         state_before=ScanState.ZOOM_SCAN,
-        state_after=SimpleNamespace(value="zoom_scan"), f_res=2_000_000.0,
-        bint_est=None, gamma=np.array([0.25 + 0j] * 2),
+        state_after=ScanState.ZOOM_SCAN,
+        f_res=2_000_000.0,
+        bint_est=None,
+        circle_ok=True,
+        tau_s=None,
     )
     factory = MagicMock(side_effect=[old_search, new_search])
     monkeypatch.setattr(module, "ResonanceSearch", factory)

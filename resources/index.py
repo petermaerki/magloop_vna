@@ -64,7 +64,8 @@ from magloop_vna.vna_scan_peter import FileDataSource, ScanResult, ScanState
 web_serial: WebSerial | None = None
 vna_device: VnaDevice | None = None
 vna_diagnostic_report: dict[str, Any] | None = None
-scan_history: deque[dict[str, Any]] = deque(maxlen=200)
+MAX_SCAN_HISTORY = 3
+scan_history: deque[dict[str, Any]] = deque(maxlen=MAX_SCAN_HISTORY)
 scan_sequence = count(1)
 scan_info_number = -1
 scan_info_text = "-"
@@ -76,6 +77,7 @@ active_connection_number: int | None = None
 sweep_running = False
 sweep_in_progress = False
 sweep_task: asyncio.Task[None] | None = None
+sweep_stop_event: asyncio.Event | None = None
 auto_sweep_start_pending = False
 restart_after_stop = False
 resonance_pause_requested = False
@@ -135,6 +137,7 @@ KNOWN_USB_DEVICES = {
     (0x04B4, 0x0008): "NanoVNA-V2",
 }
 LAST_VNA_PORT_SETTING = "last_vna_port_usb_ids"
+PORT_LOOKUP_TIMEOUT_SECONDS = 3
 
 def set_serial_output(text: str) -> None:
     document.getElementById("serial_output").innerText = text
@@ -204,19 +207,29 @@ async def _find_previously_used_port(
 
 async def _preload_previously_used_port() -> None:
     global previously_used_port, previous_port_lookup_ready
-    serial = getattr(window.navigator, "serial", None)
-    if serial is not None:
-        previously_used_port = await _find_previously_used_port(
-            serial, report_errors=False
+    try:
+        serial = getattr(window.navigator, "serial", None)
+        if serial is not None:
+            previously_used_port = await asyncio.wait_for(
+                _find_previously_used_port(serial, report_errors=False),
+                timeout=PORT_LOOKUP_TIMEOUT_SECONDS,
+            )
+    except TimeoutError:
+        _record_vna_diagnostic_warning(
+            "Looking up the previously used VNA port timed out; "
+            "select a port when connecting."
         )
-    previous_port_lookup_ready = True
+    finally:
+        previous_port_lookup_ready = True
+        update_prototype_standard_controls()
 
 
 def _schedule_previous_port_lookup() -> None:
+    global previous_port_lookup_ready
     try:
         asyncio.get_running_loop().create_task(_preload_previously_used_port())
     except RuntimeError:
-        pass
+        previous_port_lookup_ready = True
 
 
 async def _remember_previously_used_port(port_key: str | None) -> None:
@@ -268,7 +281,9 @@ def update_prototype_standard_controls() -> None:
     demo = demo_source is not None
     measurements = demo_measurements if demo else calibration_measurements
     document.getElementById("prototype_vna").checked = connected
-    document.getElementById("prototype_vna").disabled = prototype_dialog_busy or connection_in_progress or demo
+    document.getElementById("prototype_vna").disabled = (
+        not previous_port_lookup_ready or prototype_dialog_busy or connection_in_progress or demo
+    )
     document.getElementById("prototype_demo").checked = demo
     document.getElementById("prototype_demo").disabled = prototype_dialog_busy or connection_in_progress or connected
     document.getElementById("prototype_vna_show_label").hidden = not connected
@@ -301,7 +316,7 @@ def update_prototype_standard_controls() -> None:
 async def change_demo(event) -> None:
     global demo_source, demo_previous_text, demo_previous_visibility
     global latest_frequency_range_hz, latest_measurement, latest_resonance
-    global prototype_dialog_busy, resonance_search, restart_after_stop, sweep_running
+    global prototype_dialog_busy, resonance_search, restart_after_stop
     if prototype_dialog_busy or connection_in_progress or web_serial is not None:
         update_prototype_standard_controls()
         return
@@ -347,7 +362,7 @@ async def change_demo(event) -> None:
                 document.getElementById("resonance_status").innerText = "Resonance search paused."
         elif not requested and demo_source is not None:
             restart_after_stop = False
-            sweep_running = False
+            request_sweep_stop()
             if sweep_task is not None:
                 await sweep_task
             demo_source = None
@@ -374,7 +389,7 @@ async def change_demo(event) -> None:
 
 @when("change", "#prototype_vna")
 async def change_vna_connection(event) -> None:
-    global prototype_dialog_busy, restart_after_stop, sweep_running
+    global prototype_dialog_busy, restart_after_stop
     global vna_device, vna_sweep_supported, web_serial
     if prototype_dialog_busy:
         return
@@ -389,7 +404,7 @@ async def change_vna_connection(event) -> None:
         elif web_serial is not None:
             restart_after_stop = False
             vna_sweep_supported = False
-            sweep_running = False
+            request_sweep_stop()
             update_prototype_standard_controls()
             if sweep_task is not None:
                 await sweep_task
@@ -817,11 +832,11 @@ async def start_automatic_sweep() -> None:
 
 
 def pause_resonance_search() -> None:
-    global resonance_pause_requested, restart_after_stop, sweep_running
+    global resonance_pause_requested, restart_after_stop
     restart_after_stop = False
     if sweep_in_progress:
         resonance_pause_requested = True
-        sweep_running = False
+        request_sweep_stop()
     document.getElementById("resonance_status").innerText = "Resonance search paused."
 
 
@@ -901,11 +916,17 @@ def change_good_pts(event) -> None:
     change_scan_option("good_pts")
 
 
+@when("input", "#pause_between_scans")
+def change_pause_between_scans(event) -> None:
+    change_scan_option("pause_between_scans")
+
+
 @when("click", "#reset_scan_options")
 def reset_scan_options(event) -> None:
     for name, value in (
         ("step_ratio_initial", constants.STEP_RATIO_INITIAL),
         ("good_pts", constants.GOOD_PTS),
+        ("pause_between_scans", constants.PAUSE_BETWEEN_SCANS_MS),
     ):
         document.getElementById(name).value = str(value)
         change_scan_option(name)
@@ -991,7 +1012,7 @@ async def open_port() -> bool:
 
 
 async def _open_port() -> bool:
-    global active_connection_number, device_id, restart_after_stop, sweep_running, vna_device, web_serial
+    global active_connection_number, device_id, restart_after_stop, vna_device, web_serial
     global previously_used_port, previous_port_lookup_ready, vna_sweep_supported
     _start_vna_diagnostics()
     serial = getattr(window.navigator, "serial", None)
@@ -1032,7 +1053,7 @@ async def _open_port() -> bool:
 
     if sweep_task is not None and sweep_task is not asyncio.current_task():
         restart_after_stop = False
-        sweep_running = False
+        request_sweep_stop()
         await sweep_task
     if web_serial is not None:
         if vna_device is not None:
@@ -1780,10 +1801,9 @@ def run_demo_sweep_cycle(source: FileDataSource) -> None:
 
 
 async def finish_cancelled_calibration(request: asyncio.Future[CalibrationMeasurement]) -> None:
-    global sweep_running
     calibration_capture.cancel_sweep(request)
     if sol_calibration is None or not document.getElementById("search_resonance").checked:
-        sweep_running = False
+        request_sweep_stop()
     # Let the dialog restore its chart before another sweep starts.
     await asyncio.sleep(0)
 
@@ -1886,14 +1906,31 @@ async def run_sweep_cycle(vna: VnaDevice) -> ScanResult | None:
     return result
 
 
+def request_sweep_stop() -> None:
+    global sweep_running
+    sweep_running = False
+    if sweep_stop_event is not None:
+        sweep_stop_event.set()
+
+
+async def wait_between_scans(delay: float, stop_event: asyncio.Event) -> None:
+    if delay == 0:
+        await asyncio.sleep(0)
+        return
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+    except TimeoutError:
+        pass
+
+
 async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
     global latest_resonance
     global resonance_pause_requested
     global resonance_search, restart_after_stop
-    global sweep_in_progress, sweep_running, sweep_task
+    global sweep_in_progress, sweep_running, sweep_stop_event, sweep_task
     if sweep_in_progress:
         if sweep_running:
-            sweep_running = False
+            request_sweep_stop()
         if ready is not None:
             ready.set_result(False)
         return
@@ -1911,6 +1948,8 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
     sweep_task = asyncio.current_task()
     sweep_in_progress = True
     sweep_running = True
+    stop_event = asyncio.Event()
+    sweep_stop_event = stop_event
     capture_error = "Sweep stopped before the calibration measurement completed."
     document.getElementById("sweep_error").innerText = ""
     try:
@@ -1950,14 +1989,14 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                 await asyncio.sleep(1)
             else:
                 if sweep_running:
+                    pause = settings_ui.pause_between_scans / 1000
                     if (
                         scan_result is not None
                         and scan_result.state_before == ScanState.PARK_SCAN
                         and scan_result.state_after == ScanState.PARK_SCAN
                     ):
-                        await asyncio.sleep(constants.PARK_SCAN_PAUSE_S)
-                    else:
-                        await asyncio.sleep(0.3 if source is not None else 0)
+                        pause = max(pause, constants.PARK_SCAN_PAUSE_S)
+                    await wait_between_scans(pause, stop_event)
     except Exception as e:
         capture_error = f"VNA sweep failed: {type(e).__name__}: {e}"
         _record_vna_diagnostic_error("sweep", capture_error)
@@ -1967,7 +2006,8 @@ async def run_sweep(ready: asyncio.Future[bool] | None = None) -> None:
                 "resonance_status"
             ).innerText = f"Resonance search failed: {type(e).__name__}: {e}"
     finally:
-        sweep_running = False
+        request_sweep_stop()
+        sweep_stop_event = None
         sweep_in_progress = False
         sweep_task = None
         if ready is not None and not ready.done():
@@ -2048,13 +2088,15 @@ apply_setting("diagram_width", str(DIAGRAM_WIDTH_PX))
 apply_setting("target_resonance", str(TARGET_RESONANCE_MHZ))
 apply_setting("step_ratio_initial", str(constants.STEP_RATIO_INITIAL))
 apply_setting("good_pts", str(constants.GOOD_PTS))
+apply_setting("pause_between_scans", str(constants.PAUSE_BETWEEN_SCANS_MS))
 document.getElementById("step_ratio_initial").min = str(constants.MIN_STEP_RATIO)
 document.getElementById("step_ratio_initial").max = str(constants.MAX_STEP_RATIO)
 document.getElementById("good_pts").min = str(constants.GOOD_PTS_MIN)
 document.getElementById("good_pts").max = str(constants.GOOD_PTS_MAX)
+document.getElementById("pause_between_scans").max = str(constants.MAX_PAUSE_BETWEEN_SCANS_MS)
 try:
     settings_restore_task = asyncio.get_running_loop().create_task(
-        settings_ui.restore(("step_ratio_initial", "good_pts"))
+        settings_ui.restore(("step_ratio_initial", "good_pts", "pause_between_scans"))
     )
 except RuntimeError:
     settings_restore_task = None
@@ -2070,6 +2112,7 @@ def testxy():
 
 testxy()
 
+update_prototype_standard_controls()
 loading = document.getElementById("loading")
 if loading is not None:
     loading.close()

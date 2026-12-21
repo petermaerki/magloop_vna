@@ -48,11 +48,14 @@ def test_scan_options_validate_save_and_restore(ui) -> None:
         module.window.calibrationStore = Store()
         assert element("step_ratio_initial").value == str(constants.STEP_RATIO_INITIAL)
         assert element("good_pts").value == str(constants.GOOD_PTS)
+        assert element("pause_between_scans").value == "300"
         for name, handler, values, invalid in (
             ("step_ratio_initial", module.change_step_ratio_initial,
              ("1.0001", "1.1"), ("", "1.00009", "1.10001", "nan", "inf")),
             ("good_pts", module.change_good_pts,
              ("4", "101"), ("", "3", "102", "4.5", "nan", "inf")),
+            ("pause_between_scans", module.change_pause_between_scans,
+             ("0", "1250"), ("", "-1", "1.5", "nan", "inf", "2147483648")),
         ):
             for value in values:
                 element(name).value = value
@@ -67,26 +70,33 @@ def test_scan_options_validate_save_and_restore(ui) -> None:
                 assert records[name] == values[-1]
         assert module.settings_ui.step_ratio_initial == 1.1
         assert module.settings_ui.good_pts == 101
+        assert module.settings_ui.pause_between_scans == 1250
 
         module.reset_scan_options(None)
         await asyncio.gather(*module.setting_tasks.values())
         assert records["step_ratio_initial"] == str(constants.STEP_RATIO_INITIAL)
         assert records["good_pts"] == str(constants.GOOD_PTS)
+        assert records["pause_between_scans"] == "300"
         assert element("step_ratio_initial_status").innerText == ""
         assert element("good_pts_status").innerText == ""
         element("step_ratio_initial").value = "1.1"
         module.change_step_ratio_initial(None)
         element("good_pts").value = "101"
         module.change_good_pts(None)
+        element("pause_between_scans").value = "1250"
+        module.change_pause_between_scans(None)
         await asyncio.gather(*module.setting_tasks.values())
         module.setting_edits.clear()
         module.apply_setting("step_ratio_initial", str(constants.STEP_RATIO_INITIAL))
         module.apply_setting("good_pts", str(constants.GOOD_PTS))
+        module.apply_setting("pause_between_scans", "300")
         await module.restore_settings()
         assert element("step_ratio_initial").value == "1.1"
         assert element("good_pts").value == "101"
         assert module.settings_ui.step_ratio_initial == 1.1
         assert module.settings_ui.good_pts == 101
+        assert element("pause_between_scans").value == "1250"
+        assert module.settings_ui.pause_between_scans == 1250
 
     asyncio.run(run())
 

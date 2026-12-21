@@ -349,6 +349,51 @@ def test_open_port_reuses_only_one_matching_authorized_port(
     )
 
 
+def test_connect_waits_for_previous_port_lookup(ui, monkeypatch) -> None:
+    module, element = ui
+    port = object()
+
+    async def run():
+        lookup_started = asyncio.Event()
+        finish_lookup = asyncio.Event()
+
+        async def find_port(_serial, *, report_errors):
+            lookup_started.set()
+            await finish_lookup.wait()
+            return port
+
+        monkeypatch.setattr(module, "_find_previously_used_port", find_port)
+        module.window.navigator.serial = object()
+        module.previous_port_lookup_ready = False
+        module.update_prototype_standard_controls()
+        assert element("prototype_vna").disabled
+        task = asyncio.create_task(module._preload_previously_used_port())
+        await lookup_started.wait()
+        assert element("prototype_vna").disabled
+        finish_lookup.set()
+        await task
+        assert module.previously_used_port is port
+        assert not element("prototype_vna").disabled
+
+    asyncio.run(run())
+
+
+def test_connect_enabled_when_previous_port_lookup_times_out(ui, monkeypatch) -> None:
+    module, element = ui
+
+    async def find_port(_serial, *, report_errors):
+        await asyncio.Future()
+
+    monkeypatch.setattr(module, "_find_previously_used_port", find_port)
+    monkeypatch.setattr(module, "PORT_LOOKUP_TIMEOUT_SECONDS", 0.001)
+    module.window.navigator.serial = object()
+    module.previous_port_lookup_ready = False
+    asyncio.run(module._preload_previously_used_port())
+
+    assert not element("prototype_vna").disabled
+    assert any("timed out" in warning for warning in module.vna_diagnostic_report["warnings"])
+
+
 def test_open_port_times_out_when_selected_port_never_opens(
     ui, monkeypatch
 ) -> None:
@@ -600,7 +645,7 @@ def test_scan_info_counts_scans_and_resets_on_initial_scan(ui) -> None:
     assert element("scan_info").innerText == (
         "000_initial_scan_2pts_1_seg_1.45037MHz_1.64732_MHz"
     )
-    assert [entry["number"] for entry in module.scan_history] == [1, 2, 3, 4, 5]
+    assert [entry["number"] for entry in module.scan_history] == [3, 4, 5]
 
 
 def test_scan_info_shows_delay_after_completed_scan(ui) -> None:
@@ -662,12 +707,12 @@ def test_scan_info_does_not_carry_delay_to_reconnected_vna(ui) -> None:
     assert "tau_initial" not in element("scan_info").innerText
 
 
-def test_vna_info_download_keeps_last_200_resonance_scans(ui) -> None:
+def test_vna_info_download_keeps_last_3_resonance_scans(ui) -> None:
     module, _ = ui
     module._start_vna_diagnostics()
     module.active_connection_number = 1
     segments = (SweepSegment(500_000, 500_000, 2), SweepSegment(2_000_000, 1_000_000, 2))
-    for _ in range(201):
+    for _ in range(module.MAX_SCAN_HISTORY + 1):
         module.record_resonance_scan(ScanState.INITIAL_SCAN, segments, source="vna")
     module.record_resonance_scan(
         ScanState.ZOOM_SCAN, (SweepSegment(30_000_000, 3_000_000, 11),), source="vna"
@@ -678,9 +723,9 @@ def test_vna_info_download_keeps_last_200_resonance_scans(ui) -> None:
 
     report = json.loads(module.window.calibrationFiles.save.call_args.args[0])
     history = report["scan_history"]
-    assert len(history) == 200
+    assert len(history) == module.MAX_SCAN_HISTORY
     assert history[0] == {
-        "number": 3,
+        "number": module.MAX_SCAN_HISTORY,
         "scan": "initial_scan",
         "source": "vna",
         "device_id": None,
@@ -694,7 +739,7 @@ def test_vna_info_download_keeps_last_200_resonance_scans(ui) -> None:
         "s11_processed": None,
     }
     assert history[-1] == {
-        "number": 202,
+        "number": module.MAX_SCAN_HISTORY + 2,
         "scan": "zoom_scan",
         "source": "vna",
         "device_id": None,
@@ -765,7 +810,6 @@ def test_vna_info_identifies_scans_across_connections_and_demo(ui) -> None:
         (scan["source"], scan["device_id"], scan["connection_number"])
         for scan in report["scan_history"]
     ] == [
-        ("vna", "first-vna", 1),
         ("demo", None, None),
         ("vna", "first-vna", 1),
         ("vna", "second-vna", 2),
@@ -860,11 +904,11 @@ def test_sweep_loop_pauses_only_after_successful_park_scan(
             module.sweep_running = False
         return result
 
-    async def sleep(delay):
+    async def sleep(delay, _stop_event):
         pauses.append(delay)
 
     monkeypatch.setattr(module, "run_demo_sweep_cycle", run_demo_cycle)
-    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    monkeypatch.setattr(module, "wait_between_scans", sleep)
 
     asyncio.run(module.run_sweep())
 

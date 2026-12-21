@@ -1,7 +1,7 @@
 <div class="mb-2 flex flex-wrap items-start gap-2 text-sm leading-tight" role="group" aria-label="VNA controls">
   <fieldset class="min-w-0 max-w-full rounded border border-gray-300 bg-white px-3 py-1">
     <legend class="px-1 font-semibold">VNA</legend>
-    <label><input id="prototype_vna" type="checkbox"> <span>connect</span></label>
+    <label><input id="prototype_vna" type="checkbox" disabled> <span>connect</span></label>
     <label class="ml-2"><input id="prototype_demo" type="checkbox"> <span>demo</span></label><br>
     <label id="prototype_vna_show_label" hidden><input id="prototype_vna_show" type="checkbox"> info</label>
     <div id="prototype_vna_info" class="mt-1 max-w-xs" hidden><span id="serial_device_info" aria-live="polite"></span></div>
@@ -137,6 +137,10 @@
       <input id="good_pts" type="number" step="1" class="w-24 rounded border px-2">
     </label>
     <span id="good_pts_status" class="text-red-700" role="status"></span>
+    <label>PAUSE_BETWEEN_SCANS (ms)
+      <input id="pause_between_scans" type="number" step="1" min="0" class="w-24 rounded border px-2">
+    </label>
+    <span id="pause_between_scans_status" class="text-red-700" role="status"></span>
     <button id="reset_scan_options" type="button" class="rounded border px-2">Reset to default</button>
   </div>
 </fieldset>

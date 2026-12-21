@@ -33,6 +33,24 @@
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "preLaunchTask": "Build wheel for local debug"
+        },
+        {
+            "name": "VNA: Speichertest bis Abbruch",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "resources.test_browser_memory",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "preLaunchTask": "Build wheel for local debug",
+            "args": [
+                "--mode",
+                "vna",
+                "--until-interrupted",
+                "--calibration",
+                "${workspaceFolder}/test_data_raw/20261220_205508_H4_kurzes_sma_kabel_zum_coax_switch.json"
+            ],
+            "justMyCode": false
         }
     ]
 }

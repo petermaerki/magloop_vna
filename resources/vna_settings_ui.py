@@ -26,6 +26,7 @@ class VnaSettingsUi:
         self.errors: dict[str, str] = {}
         self.step_ratio_initial = constants.STEP_RATIO_INITIAL
         self.good_pts = constants.GOOD_PTS
+        self.pause_between_scans = constants.PAUSE_BETWEEN_SCANS_MS
 
     def validate(self, name: str, value: str) -> None:
         if not isinstance(value, str):
@@ -61,6 +62,21 @@ class VnaSettingsUi:
                 or not constants.GOOD_PTS_MIN <= points <= constants.GOOD_PTS_MAX
             ):
                 raise ValueError(message)
+        elif name == "pause_between_scans":
+            message = (
+                "PAUSE_BETWEEN_SCANS must be a whole number between 0 and "
+                f"{constants.MAX_PAUSE_BETWEEN_SCANS_MS} ms"
+            )
+            try:
+                pause = float(value)
+            except ValueError as error:
+                raise ValueError(message) from error
+            if (
+                not math.isfinite(pause)
+                or not pause.is_integer()
+                or not 0 <= pause <= constants.MAX_PAUSE_BETWEEN_SCANS_MS
+            ):
+                raise ValueError(message)
         else:
             raise ValueError(f"Unknown setting: {name}")
 
@@ -77,6 +93,8 @@ class VnaSettingsUi:
             self.step_ratio_initial = float(value)
         elif name == "good_pts":
             self.good_pts = int(float(value))
+        elif name == "pause_between_scans":
+            self.pause_between_scans = int(float(value))
 
     def report_errors(self) -> None:
         self.document.getElementById("settings_storage_status").innerText = " ".join(
@@ -114,7 +132,10 @@ class VnaSettingsUi:
 
     async def restore(
         self,
-        names: tuple[str, ...] = ("diagram_width", "target_resonance", "step_ratio_initial", "good_pts"),
+        names: tuple[str, ...] = (
+            "diagram_width", "target_resonance", "step_ratio_initial", "good_pts",
+            "pause_between_scans",
+        ),
     ) -> None:
         for name in names:
             if self.edits.get(name, 0):

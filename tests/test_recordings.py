@@ -32,6 +32,28 @@ def test_output_directory_removes_old_run_and_preserves_unrelated_files(
     assert list(output.iterdir()) == []
 
 
+def test_output_directory_preserves_browser_diagnostics(tmp_path: Path) -> None:
+    output = tmp_path / "test_data_output"
+    report = output / "browser_vna_20261220_210943_900381"
+    report.mkdir(parents=True)
+    (report / "cycle_01.json").write_text("{}")
+    (output / "001_recording").mkdir()
+
+    prepare_output_dir(output)
+
+    assert (report / "cycle_01.json").read_text() == "{}"
+    assert not (output / "001_recording").exists()
+
+
+def test_output_directory_rejects_browser_diagnostics_symlink(tmp_path: Path) -> None:
+    output = tmp_path / "test_data_output"
+    output.mkdir()
+    (output / "browser_vna_20261220_210943_900381").symlink_to(tmp_path)
+
+    with pytest.raises(ValueError, match="Unexpected item"):
+        prepare_output_dir(output)
+
+
 def test_main_replaces_previous_plots_without_timestamp(
     tmp_path: Path, monkeypatch
 ) -> None:

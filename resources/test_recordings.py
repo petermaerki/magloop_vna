@@ -41,13 +41,20 @@ def prepare_output_dir(path: Path) -> None:
     entries = list(path.iterdir())
     for entry in entries:
         if (
+            not entry.is_symlink()
+            and entry.is_dir()
+            and re.fullmatch(r"browser_vna_\d{8}_\d{6}_\d{6}", entry.name)
+        ):
+            continue
+        if (
             entry.is_symlink()
             or not entry.is_dir()
             or not re.fullmatch(r"(?:\d{8}_\d{4}(?:_\d+)?|\d{3,}_.+)", entry.name)
         ):
             raise ValueError(f"Unexpected item in output directory, not deleting: {entry}")
     for entry in entries:
-        shutil.rmtree(entry)
+        if not re.fullmatch(r"browser_vna_\d{8}_\d{6}_\d{6}", entry.name):
+            shutil.rmtree(entry)
 
 
 def scan_recording(path: Path, output_dir: Path | None = None) -> list[ScanResult]:
