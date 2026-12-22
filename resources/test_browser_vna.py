@@ -145,15 +145,23 @@ def stop_and_disconnect(page: Page) -> None:
         sweep.uncheck(timeout=ACTION_TIMEOUT_MS)
     connect = page.locator("#prototype_vna")
     if connect.is_checked():
-        connect.uncheck(timeout=ACTION_TIMEOUT_MS)
-        page.wait_for_function(
+        connect.click(timeout=ACTION_TIMEOUT_MS)
+        result = page.wait_for_function(
             """() => {
                 const connect = document.getElementById("prototype_vna");
-                return !connect.checked && !connect.disabled &&
-                    document.getElementById("serial_output").textContent === "VNA disconnected.";
+                const status = document.getElementById("serial_output").textContent;
+                if (!connect.disabled && status.startsWith("VNA disconnection failed:")) {
+                    return {ok: false, status};
+                }
+                if (!connect.checked && !connect.disabled && status === "VNA disconnected.") {
+                    return {ok: true};
+                }
+                return false;
             }""",
             timeout=ACTION_TIMEOUT_MS,
-        )
+        ).json_value()
+        if not result["ok"]:
+            raise RuntimeError(result["status"])
     elif connect.is_disabled():
         raise RuntimeError("Connection attempt is still in progress")
 

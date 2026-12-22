@@ -116,6 +116,68 @@ erscheinen im Terminal und in einer zeitgestempelten Logdatei unter
 wird der Test beendet und die Verbindung getrennt. Der Rechner darf nicht in
 den Ruhezustand gehen.
 
+### FIFO- und H4-Scanwert-Histogramm
+
+Dieser separate Browser-Test untersucht Binary-V2-VNAs und den H4 mit
+Text-Shell. Die Geräte benötigen eine passende Kalibrierung und müssen im
+dauerhaften Chrome-Testprofil freigegeben sein. Die verwendeten VNA-Ports und
+Port 8001 müssen frei sein:
+
+```bash
+uv build --wheel
+.venv/bin/python -u -m resources.test_browser_fifo_histogram
+```
+
+Alternativ im VS-Code-Debugger **VNA: FIFO-/H4-Messungen mit Rapport** starten.
+Der Eintrag baut das Wheel, testet alle drei Geräte mit je 2.000 Bereichswechseln
+und erstellt danach automatisch `rapport.md` mit Histogrammen, Zahlen,
+Verwerfungsgrenzen und Endkontrollen im Ausgabeordner. Der Pfad erscheint im
+Terminal. Fehlende Geräte oder unvollständige Messungen werden ausdrücklich
+markiert; auch nach Ctrl+C entsteht ein Teilrapport. Ein harter Debugger-Stop
+kann die Rapporterstellung und das Cleanup verhindern. Während der Messung
+keine Breakpoints setzen, da diese das Timing verändern.
+
+Nach `good_scan` wechselt der Test 40-mal zwischen diesem Frequenzraster und
+dem um 100 kHz erhöhten Raster. Mit `--device saa2-v2`, `--device v2-plus4`
+oder `--device nanovna-h4` wird nur das jeweilige Modell getestet;
+`--cycles 100` ändert die Anzahl der Bereichswechsel. Ctrl+C beendet den Test;
+bereits gespeicherte Daten bleiben erhalten. Die normale App wird nicht geändert.
+
+Pro VNA entstehen unter `test_data_output/fifo_histogram_…/` ein Histogramm
+als SVG, die Zahlen als CSV und die Messdaten als JSONL. Bei Binary-V2 ist
+Position 0 der erste Datensatz nach dem FIFO-Neustart. Bei SAA2 und anderen
+Binary-V2-Geräten ausser der erkannten Plus4-Klasse verwirft die App weiterhin
+die ersten sechs Datensätze. Diese werden im Test ebenfalls ausgewertet und
+im Histogramm markiert. Beim erkannten Plus4 wird nichts verworfen; auch der
+Test beginnt dort direkt mit einer vollständigen Punktzahl pro FIFO-Lesevorgang.
+Für Positionen 0–20 wird die Abweichungsquote berechnet.
+
+Beim H4 entsprechen die Positionen den Scanpunkten, nicht FIFO-Datensätzen;
+die App verwirft keine Punkte. Der Test verwendet wie die App zwei
+aufeinanderfolgende `scan-mask`-Befehle für Frequenzen und S11/S21. Falls
+bereits der Frequenzbefehl einen Sweep auslöst, werden dessen physikalisch
+erste Messwerte nicht separat untersucht. Der Test setzt eine Firmware mit
+`scan-mask` voraus.
+
+Die CSV enthält zusätzlich die beiden Wechselrichtungen getrennt. Ungültige
+Werte, nicht unterscheidbare Bereiche und Referenzen ohne messbare Streuung
+werden separat gezählt und nicht als fehlerfrei ausgegeben.
+
+Vor den Wechseln werden für jedes Raster mindestens 30 Werte pro Frequenzindex
+gemessen und mit der zugehörigen SOL-Kalibrierung korrigiert. Bei Binary-V2
+geschieht dies ohne erneute Rasterkonfiguration, beim H4 mit 30 vollständigen
+Scans desselben Rasters. Aus dem komplexen
+Mittelwert und der Stichproben-Standardabweichung
+`σ = sqrt(sum(abs(S11 - Mittelwert)²) / (n - 1))` ergibt sich die Schwelle:
+Ein Wert gilt als auffällig, wenn sein Abstand zum Mittelwert grösser als
+`5σ + 0,01` ist. Die feste Toleranz von 0,01 ist eine absolute Distanz in der
+komplexen S11-Ebene, kein relativer Prozentwert. Dieselbe Schwelle gilt für
+die Endkontrolle; beide Raster müssen auch mit dieser Toleranz ausreichend
+unterscheidbar sein. Rohwerte und korrigierte Werte werden beide gespeichert. Eine
+Kontrollmessung am Ende zeigt mögliche Verschiebungen der Referenzen. Die
+Messung setzt eine stabile Antenne voraus; auffällige Werte sind kein Beweis
+für einen Firmwarefehler.
+
 ### Speichervergleich
 
 `resources.test_browser_memory` misst Browser-Heap, DOM-Zähler und die Grösse

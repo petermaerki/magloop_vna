@@ -44,7 +44,8 @@ unveränderter Antenne; das Verhalten beim Tuning wurde nicht getestet.
 
 ## Aktuelles Verfahren
 
-Nach der Konfiguration und dem Leeren des FIFO werden die ersten sechs
+Beim SAA2 und anderen Binary-V2-Geräten ausser der erkannten Plus4-Klasse
+werden nach der Konfiguration und dem Leeren des FIFO die ersten sechs
 FIFO-Datensätze verworfen. Anschliessend wird ohne erneute Konfiguration
 je ein Wert pro Frequenzindex gesammelt, ohne Mittelung. Fehlende Indizes
 führen nach drei weiteren Lesevorgängen zu einer Fehlermeldung.
@@ -58,3 +59,14 @@ und ist keine Garantie für andere Geräte, Browser oder das Tuning.
 Die anschliessende Prüfung der implementierten Leselogik umfasste 20 weitere
 Wechsel mit denselben Segmentgrössen; die maximale Abweichung zwischen zwei
 aufeinanderfolgenden Messungen betrug 0,000494.
+
+### Plus4-Ausnahme vom 22.12.2026
+
+Beim als `v2-plus4` erkannten Gerät werden keine Anfangsdatensätze mehr
+verworfen. Bei 2.000 und weiteren 1.000 Bereichswechseln waren alle 63.000
+ausgewerteten FIFO-Datensätze innerhalb von 5σ. Ein weiterer Lauf mit
+500 Wechseln und der Schwelle `5σ + 0,01` war ebenfalls unauffällig.
+Die Versuche wechselten zwischen einem acht Punkte umfassenden Raster nahe
+1,94 MHz und demselben Raster 100 kHz höher. Das ist keine Garantie für
+andere Frequenzbereiche, Firmwareversionen oder Geräte. Unbekannte
+Binary-V2-Geräte behalten deshalb die sechs verworfenen Datensätze.

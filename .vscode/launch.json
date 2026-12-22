@@ -35,6 +35,23 @@
             "preLaunchTask": "Build wheel for local debug"
         },
         {
+            "name": "VNA: FIFO-/H4-Messungen mit Rapport",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "resources.test_browser_fifo_histogram",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "preLaunchTask": "Build wheel for local debug",
+            "args": [
+                "--device",
+                "all",
+                "--cycles",
+                "2000"
+            ],
+            "justMyCode": false
+        },
+        {
             "name": "VNA: Speichertest bis Abbruch",
             "type": "debugpy",
             "request": "launch",

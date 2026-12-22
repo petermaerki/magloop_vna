@@ -1,4 +1,5 @@
 import asyncio
+from struct import pack
 from unittest.mock import AsyncMock
 
 import pytest
@@ -234,7 +235,44 @@ def test_binary_v2_sweep_returns_actual_frequency_axis_and_raw_s11(
         serial,
         SweepSegment(start_hz=1_000_000, step_hz=500_000, points=3),
         timeout_s=30.0,
+        model_key=None,
     )
+
+
+@pytest.mark.parametrize(
+    ("model_key", "discarded"),
+    [("v2-plus4", 0), ("saa2-v2", 6), ("litevna64", 6), (None, 6), ("unknown-v2", 6)],
+)
+def test_only_plus4_keeps_first_fifo_records(monkeypatch, model_key, discarded) -> None:
+    serial = FakeSerial()
+    payload = b"".join(
+        pack("<iiiiiihxxxxxx", 100, 0, 10 + index, 20, 0, 0, index)
+        for index in (1, 0)
+    )
+    read = AsyncMock(side_effect=([bytes(192)] if discarded else []) + [payload])
+    monkeypatch.setattr(serial, "read_exactly", read)
+    monkeypatch.setattr(vna_backend, "run_init_sequence", AsyncMock(return_value=[]))
+    device = vna_backend.BinaryV2Device(
+        serial,
+        DeviceInfo(
+            model="test", protocol="binary-v2", firmware_version="1.2",
+            serial_number=None, model_key=model_key,
+        ),
+    )
+
+    async def sweep():
+        await device.initialize()
+        return await device.sweep(start_hz=1_000_000, stop_hz=1_010_000, points=2)
+
+    result = asyncio.run(sweep())
+
+    assert result.s11_raw == pytest.approx((0.10 + 0.20j, 0.11 + 0.20j))
+    assert serial.writes[3:] == (
+        [bytes.fromhex("18 30 06")] if discarded else []
+    ) + [bytes.fromhex("18 30 02")]
+    assert [entry.args[0] for entry in read.await_args_list] == (
+        [192] if discarded else []
+    ) + [64]
 
 
 @pytest.mark.parametrize(

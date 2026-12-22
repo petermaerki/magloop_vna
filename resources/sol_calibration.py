@@ -82,44 +82,48 @@ def apply_sol(
     calibration: SolCalibration, measurement: CalibrationMeasurement
 ) -> tuple[complex, ...]:
     validate_measurement(measurement)
+    return tuple(
+        apply_sol_point(calibration, frequency, raw)
+        for frequency, raw in zip(
+            measurement.frequencies_hz, measurement.s11_raw, strict=True
+        )
+    )
+
+
+def apply_sol_point(calibration: SolCalibration, frequency: int, raw: complex) -> complex:
+    if not math.isfinite(frequency) or frequency <= 0 or not _finite(raw):
+        raise ValueError("Invalid frequency or S11 measurement")
     frequencies = calibration.frequencies_hz
-    values = []
-    for frequency, raw in zip(
-        measurement.frequencies_hz, measurement.s11_raw, strict=True
+    if frequency < frequencies[0] or frequency > frequencies[-1]:
+        raise ValueError(f"Frequency {frequency} Hz is outside the calibration range")
+    index = bisect_left(frequencies, frequency)
+    if frequencies[index] == frequency:
+        ed, es, er = (
+            calibration.ed[index],
+            calibration.es[index],
+            calibration.er[index],
+        )
+    else:
+        fraction = (frequency - frequencies[index - 1]) / (
+            frequencies[index] - frequencies[index - 1]
+        )
+        ed, es, er = (
+            coefficients[index - 1] * (1 - fraction)
+            + coefficients[index] * fraction
+            for coefficients in (calibration.ed, calibration.es, calibration.er)
+        )
+    delta = raw - ed
+    tracking = es * delta
+    denominator = er + tracking
+    if (
+        not _finite(delta)
+        or not _finite(tracking)
+        or not _finite(denominator)
+        or abs(denominator)
+        <= _RELATIVE_TOLERANCE * max(abs(er), abs(tracking), 1e-12)
     ):
-        if frequency < frequencies[0] or frequency > frequencies[-1]:
-            raise ValueError(
-                f"Frequency {frequency} Hz is outside the calibration range"
-            )
-        index = bisect_left(frequencies, frequency)
-        if frequencies[index] == frequency:
-            ed, es, er = (
-                calibration.ed[index],
-                calibration.es[index],
-                calibration.er[index],
-            )
-        else:
-            fraction = (frequency - frequencies[index - 1]) / (
-                frequencies[index] - frequencies[index - 1]
-            )
-            ed, es, er = (
-                coefficients[index - 1] * (1 - fraction)
-                + coefficients[index] * fraction
-                for coefficients in (calibration.ed, calibration.es, calibration.er)
-            )
-        delta = raw - ed
-        tracking = es * delta
-        denominator = er + tracking
-        if (
-            not _finite(delta)
-            or not _finite(tracking)
-            or not _finite(denominator)
-            or abs(denominator)
-            <= _RELATIVE_TOLERANCE * max(abs(er), abs(tracking), 1e-12)
-        ):
-            raise ValueError(f"Unstable S11 correction at {frequency} Hz")
-        corrected = delta / denominator
-        if not _finite(corrected):
-            raise ValueError(f"Non-finite S11 correction at {frequency} Hz")
-        values.append(corrected)
-    return tuple(values)
+        raise ValueError(f"Unstable S11 correction at {frequency} Hz")
+    corrected = delta / denominator
+    if not _finite(corrected):
+        raise ValueError(f"Non-finite S11 correction at {frequency} Hz")
+    return corrected

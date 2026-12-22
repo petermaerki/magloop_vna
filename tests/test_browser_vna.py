@@ -133,6 +133,39 @@ def test_connect_and_load_clicks_the_asynchronous_connection_control(tmp_path) -
     connect.click.assert_called_once_with(timeout=test_browser_vna.ACTION_TIMEOUT_MS)
 
 
+def test_disconnect_clicks_and_waits_for_asynchronous_connection_control() -> None:
+    page = MagicMock()
+    sweep, connect = MagicMock(), MagicMock()
+    sweep.is_checked.return_value = False
+    connect.is_checked.return_value = True
+    page.locator.side_effect = lambda name: {
+        "#search_resonance": sweep, "#prototype_vna": connect,
+    }[name]
+    page.wait_for_function.return_value.json_value.return_value = {"ok": True}
+
+    test_browser_vna.stop_and_disconnect(page)
+
+    connect.click.assert_called_once_with(timeout=test_browser_vna.ACTION_TIMEOUT_MS)
+    connect.uncheck.assert_not_called()
+    page.wait_for_function.assert_called_once()
+
+
+def test_disconnect_surfaces_asynchronous_failure() -> None:
+    page = MagicMock()
+    sweep, connect = MagicMock(), MagicMock()
+    sweep.is_checked.return_value = False
+    connect.is_checked.return_value = True
+    page.locator.side_effect = lambda name: {
+        "#search_resonance": sweep, "#prototype_vna": connect,
+    }[name]
+    page.wait_for_function.return_value.json_value.return_value = {
+        "ok": False, "status": "VNA disconnection failed: Error",
+    }
+
+    with pytest.raises(RuntimeError, match="VNA disconnection failed"):
+        test_browser_vna.stop_and_disconnect(page)
+
+
 def test_run_uses_persistent_profile_and_fixed_origin(tmp_path, monkeypatch) -> None:
     server = MagicMock()
     server_context = MagicMock()

@@ -1,6 +1,6 @@
 import pytest
 from resources.calibration_sweep import CalibrationMeasurement
-from resources.sol_calibration import apply_sol, calculate_sol
+from resources.sol_calibration import apply_sol, apply_sol_point, calculate_sol
 
 
 def measurement(
@@ -55,6 +55,7 @@ def test_interpolates_complex_coefficients_not_raw_standard_values() -> None:
     assert apply_sol(calibration, measurement(raw, (1, 2, 3))) == pytest.approx(
         expected
     )
+    assert apply_sol_point(calibration, 2, raw[1]) == pytest.approx(expected[1])
 
 
 @pytest.mark.parametrize(
@@ -95,6 +96,10 @@ def test_rejects_out_of_range_and_singular_correction() -> None:
 
     with pytest.raises(ValueError, match="outside"):
         apply_sol(calibration, measurement((0j, 0j), (1, 4)))
+    with pytest.raises(ValueError, match="outside"):
+        apply_sol_point(calibration, 4, 0j)
+    with pytest.raises(ValueError, match="Invalid"):
+        apply_sol_point(calibration, 2, complex(float("nan"), 0))
     with pytest.raises(ValueError, match="Unstable S11 correction"):
         apply_sol(calibration, measurement((-2 + 0j, 0j)))
     with pytest.raises(ValueError, match="Unstable S11 correction"):

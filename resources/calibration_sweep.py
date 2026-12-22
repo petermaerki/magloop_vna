@@ -11,6 +11,7 @@ from resources.constants import (
     F_CALIBRATION_MIN_HZ,
     F_CALIBRATION_STEP,
 )
+from resources.vna_support import binary_v2_discarded_points
 
 from magloop_vna.dataclasses_SAA2 import SweepData
 from magloop_vna.serial_log import SERIAL_LOG
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 CALIBRATION_SEGMENTS = 60
 CALIBRATION_POINTS_PER_SEGMENT = 101
 MAX_FIFO_READS = 3
-DISCARDED_FIFO_POINTS = 6
+DISCARDED_FIFO_POINTS = binary_v2_discarded_points(None)
 PROTOCOL_WRITE_DELAY_S = 0.05
 PROTOCOL_SETUP_WRITES = 3
 PROTOCOL_FIFO_READ_WRITES = 1
@@ -186,6 +187,7 @@ async def run_calibration_segment(
     segment: SweepSegment,
     *,
     timeout_s: float = 30.0,
+    model_key: str | None = None,
 ) -> CalibrationMeasurement:
     if (
         isinstance(timeout_s, bool)
@@ -208,12 +210,12 @@ async def run_calibration_segment(
     await _write_protocol_command(serial, FIFO_PREPARE_COMMAND)
     await _write_protocol_command(serial, FIFO_START_COMMAND)
     # After a sweep change the FIFO can contain old values with new indexes.
-    # Discard six records, then recover every index without reconfiguring.
+    # Keep the workaround except on the tested Plus4 hardware class.
     # See saa2_20261206_beobachtung.md for measurements and limitations.
-    await _write_protocol_command(serial, bytes((0x18, 0x30, DISCARDED_FIFO_POINTS)))
-    await serial.read_exactly(
-        DISCARDED_FIFO_POINTS * SWEEP_DATAPOINT_SIZE, timeout=timeout_s
-    )
+    discarded = binary_v2_discarded_points(model_key)
+    if discarded:
+        await _write_protocol_command(serial, bytes((0x18, 0x30, discarded)))
+        await serial.read_exactly(discarded * SWEEP_DATAPOINT_SIZE, timeout=timeout_s)
     seen: dict[int, SweepDatapoint] = {}
     observed_invalid_indices: set[int] = set()
     missing: list[int] = list(range(points))

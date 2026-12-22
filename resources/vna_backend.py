@@ -194,6 +194,7 @@ class BinaryV2Device:
                     self._serial,
                     SweepSegment(start_hz, step_hz, points),
                     timeout_s=per_read_timeout,
+                    model_key=self._info.model_key,
                 )
             finally:
                 if self._info.capabilities.requires_usb_mode_exit_after_sweep:

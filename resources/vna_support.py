@@ -188,6 +188,10 @@ def identify_binary_v2_model_key(
     return "saa2-v2"
 
 
+def binary_v2_discarded_points(model_key: str | None) -> int:
+    return 0 if model_key == "v2-plus4" else 6
+
+
 def get_vna_device_profile(
     model_key: str | None,
     protocol_family: str = "binary-v2",

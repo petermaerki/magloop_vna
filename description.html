@@ -56,6 +56,18 @@
       <p>In <code>park_scan</code>, the gray circle in the Smith chart marks the region where SWR is below 1.5. Scanning at this low frequency may reduce VNA interference while receiving.</p>
       <p>Parking does not guarantee interference-free operation and does not protect the VNA from transmitter power. Use a suitable RF switch or disconnect the VNA before transmitting.</p>
     </section>
+    <section id="recommended_hardware">
+      <h2 class="font-semibold text-lg">Recommended hardware</h2>
+      <h3 class="font-semibold">2026_switchbox_loop_vna</h3>
+      <img src="./images/20261218_183258782.jpg" alt="2026_switchbox_loop_vna switchbox with VNA, antenna and transceiver connectors" style="width: 30%; height: auto;">
+      <p>TODO: A description will be added later.</p>
+      <h3 class="font-semibold">NanoVNA</h3>
+      <img src="./images/nanovna_h4.jpg" alt="NanoVNA-H4 with SMA connectors and measurement display" style="width: 30%; height: auto;">
+      <p>I have tried several NanoVNA models. My favorite is the NanoVNA-H4 running firmware version 1.2.52.</p>
+      <p>I bought mine for about USD 50. It has SMA connectors, is compact and, most importantly, takes measurements quickly. Measuring magnetic loop antennas on the HF bands does not require a VNA with a high upper frequency limit.</p>
+      <p>I experienced hangs with older firmware, so I recommend updating to <a href="https://github.com/hugen79/NanoVNA-H/releases/tag/1.2.52">version 1.2.52</a>.</p>
+      <p>Choose the NanoVNA-H4 firmware variant that matches your device's clock generator: SI for Si5351, MS for MS5351, or ZK for SJWCH5351. These are hardware-specific variants of the same firmware version.</p>
+    </section>
   </main>
 </body>
 </html>
