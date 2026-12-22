@@ -10,9 +10,15 @@
     <script src="./resources/calibration_store.js?v=6"></script>
     <script src="./resources/resonance_beep.js?v=3"></script>
     <script src="./resources/swr_chart.js?v=2"></script>
-    <script src="./resources/live_svg_chart.js?v=3"></script>
+    <script src="./resources/live_svg_chart.js?v=4"></script>
 
     <!-- PyScript -->
+    <script>
+        // Avoid Pyodide/Chrome JSPI crashes during long-running async workloads.
+        // https://github.com/pyodide/pyodide/issues/5702
+        delete WebAssembly.Suspending;
+        delete WebAssembly.promising;
+    </script>
     <link rel="stylesheet" href="https://pyscript.net/releases/2025.8.1/core.css">
     <script type="module" src="https://pyscript.net/releases/2025.8.1/core.js"></script>
 
@@ -34,7 +40,7 @@
     <div id="page_vna">-</div>
 
     <script src="./resources/error_display.js?v=1"></script>
-    <script type="py" src="./resources/index.py?v=89" config="./pyscript.toml?v=131"></script>
+    <script type="py" src="./resources/index.py?v=89" config="./pyscript.toml?v=132"></script>
 </body>
 
 </html>

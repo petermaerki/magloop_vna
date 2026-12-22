@@ -111,6 +111,21 @@ def test_park_calibration_and_empty_states_clear_resonance(page, results):
     assert page.locator("#resonance-coupling-help-anchor").bounding_box() is None
 
 
+def test_infinity_label_has_same_background_as_resistance_labels(page):
+    render(page, smith_chart_data())
+    styles = page.evaluate(
+        """() => {
+            const labels = [...document.querySelectorAll('svg[aria-label="Smith chart"] text')];
+            return ['0.5', '∞'].map(value => {
+                const style = getComputedStyle(labels.find(node => node.textContent === value));
+                return [style.paintOrder, style.stroke, style.strokeWidth];
+            });
+        }"""
+    )
+    assert styles[0] == styles[1]
+    assert styles[1][1] == "rgb(255, 255, 255)"
+
+
 def test_bars_show_current_resonance_values(page, results):
     target = 7_100_000
     serialized = smith_chart_data(resonance=results[0], target_frequency_hz=target)
@@ -277,3 +292,14 @@ def test_chart_labels_remain_inside_viewports(page, results, width):
             })"""
         )
         assert outside == []
+        smith = page.locator('svg[aria-label="Smith chart"]')
+        assert "phase-rotated display" not in smith.locator("text").all_text_contents()
+        top_gap = smith.evaluate(
+            """svg => {
+                const bounds = svg.getBoundingClientRect();
+                const label = [...svg.querySelectorAll('text')]
+                    .find(node => node.textContent === '+j1').getBoundingClientRect();
+                return (label.top - bounds.top) / bounds.width;
+            }"""
+        )
+        assert 0 <= top_gap < 0.035

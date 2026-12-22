@@ -346,13 +346,6 @@ def test_good_scan_displays_corrected_circle_and_swr_model(
         assert all(label.get_fontsize() == 18 for label in bar.get_xticklabels())
     canvas = FigureCanvasAgg(figure)
     canvas.draw()
-    rotation_label = next(text for text in smith.texts if text.get_text() == "phase-rotated display")
-    assert all(
-        not rotation_label.get_window_extent(canvas.get_renderer()).overlaps(
-            text.get_window_extent(canvas.get_renderer())
-        )
-        for text in smith.texts if text is not rotation_label
-    )
     bandwidth_bounds = bandwidth_label.get_window_extent(canvas.get_renderer())
     single_line = swr.text(0, 0, r"$B_{\mathrm{int}}$ = 200 kHz", fontsize=18)
     assert bandwidth_bounds.width < single_line.get_window_extent(canvas.get_renderer()).width

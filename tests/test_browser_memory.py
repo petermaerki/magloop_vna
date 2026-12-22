@@ -1,3 +1,4 @@
+import io
 import json
 import signal
 import sys
@@ -9,6 +10,39 @@ import pytest
 from resources import test_browser_memory
 
 
+def test_browser_error_log_preserves_first_fatal_and_details() -> None:
+    file = io.StringIO()
+    errors = test_browser_memory.BrowserErrorLog(file)
+    errors.console("ordinary serial output")
+    assert file.getvalue() == ""
+    errors.console("Pyodide has suffered a fatal error.")
+    errors.console("The cause of the fatal error was:")
+    errors.console("RuntimeError: memory access out of bounds\nStack: original frame")
+    for _ in range(300):
+        errors.console("Recursive call to fatal_error: NoGilError")
+
+    contents = file.getvalue()
+    assert "Pyodide has suffered a fatal error." in contents
+    assert "RuntimeError: memory access out of bounds\nStack: original frame" in contents
+    assert contents.count("Recursive call to fatal_error") == 47
+    assert "ordinary serial output" not in contents
+
+
+def test_browser_error_log_preserves_first_page_error_independently() -> None:
+    file = io.StringIO()
+    errors = test_browser_memory.BrowserErrorLog(file)
+    errors.page_error("first uncaught browser exception")
+    errors.page_error("second uncaught browser exception")
+    errors.console("Pyodide has suffered a fatal error.")
+    errors.console("original fatal details")
+
+    contents = file.getvalue()
+    assert "first uncaught browser exception" in contents
+    assert "second uncaught browser exception" not in contents
+    assert "Pyodide has suffered a fatal error." in contents
+    assert "original fatal details" in contents
+
+
 def test_memory_sample_records_wasm_runtime_and_browser_state() -> None:
     page = MagicMock()
     page.evaluate.return_value = {
@@ -16,6 +50,7 @@ def test_memory_sample_records_wasm_runtime_and_browser_state() -> None:
         "scan": "003_good_scan_8pts",
         "sweep_error": "",
         "serial_status": "connected",
+        "jspi_available": False,
         "connected": True,
         "demo": False,
         "sweeping": True,
@@ -30,6 +65,7 @@ def test_memory_sample_records_wasm_runtime_and_browser_state() -> None:
     assert sample["wasm_memory_bytes"] == [130_285_568]
     assert sample["runtime_heap"]["usedSize"] == 100
     assert sample["dom"]["nodes"] == 42
+    assert sample["jspi_available"] is False
 
 
 def test_memory_sample_rejects_missing_wasm_memory() -> None:

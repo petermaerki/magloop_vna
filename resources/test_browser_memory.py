@@ -14,7 +14,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import FrameType
-from typing import Any
+from typing import Any, TextIO
 
 from playwright.sync_api import (
     CDPSession,
@@ -35,6 +35,37 @@ from resources.test_browser_vna import (
 
 SAMPLE_SECONDS = 30
 CHECKPOINT_SECONDS = 300
+
+
+class BrowserErrorLog:
+    def __init__(self, file: TextIO) -> None:
+        self.file = file
+        self.first_page_error_saved = False
+        self.fatal_messages = 0
+
+    def _write(self, kind: str, text: str) -> None:
+        timestamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        self.file.write(f"{timestamp} {kind}: {text}\n")
+        self.file.flush()
+
+    def console(self, text: str) -> None:
+        fatal = text.lower()
+        if self.fatal_messages == 0 and not any(
+            marker in fatal
+            for marker in (
+                "fatal error", "fatal_error", "memory access out of bounds", "nogilerror",
+            )
+        ):
+            return
+        if self.fatal_messages < 50:
+            self._write("console", text)
+            self.fatal_messages += 1
+
+    def page_error(self, text: str) -> None:
+        if not self.first_page_error_saved:
+            self._write("pageerror", text)
+            self.first_page_error_saved = True
+        self.console(text)
 
 
 def _stop_on_signal(_signum: int, _frame: FrameType | None) -> None:
@@ -68,7 +99,6 @@ WASM_MEMORY_OBSERVER = """(() => {
     });
 })()"""
 
-
 def memory_sample(page: Page, cdp: CDPSession, mode: str, elapsed: float) -> dict[str, Any]:
     state = page.evaluate(
         """() => ({
@@ -76,6 +106,7 @@ def memory_sample(page: Page, cdp: CDPSession, mode: str, elapsed: float) -> dic
             scan: document.getElementById("scan_info").textContent,
             sweep_error: document.getElementById("sweep_error").textContent,
             serial_status: document.getElementById("serial_output").textContent,
+            jspi_available: typeof WebAssembly.Suspending === "function",
             connected: document.getElementById("prototype_vna").checked,
             demo: document.getElementById("prototype_demo").checked,
             sweeping: document.getElementById("search_resonance").checked
@@ -135,7 +166,9 @@ def run(
     with (
         tempfile.TemporaryDirectory(prefix="vna-memory-demo-") as demo_profile,
         ThreadingHTTPServer(("127.0.0.1", port), handler) as server,
+        (directory / "browser_errors.log").open("x", encoding="utf-8") as error_file,
     ):
+        browser_errors = BrowserErrorLog(error_file)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -149,7 +182,15 @@ def run(
                 try:
                     page = context.pages[0] if context.pages else context.new_page()
                     page.add_init_script(WASM_MEMORY_OBSERVER)
-                    page.on("console", lambda message: console_log.append(message.text))
+                    def record_console(message) -> None:
+                        console_log.append(message.text)
+                        browser_errors.console(message.text)
+
+                    page.on("console", record_console)
+                    page.on(
+                        "pageerror",
+                        lambda error: browser_errors.page_error(error.stack or str(error)),
+                    )
                     cdp = context.new_cdp_session(page)
                     page.goto(f"http://127.0.0.1:{port}/?memory_test={time.time_ns()}")
                     page.locator("#prototype_vna").wait_for(timeout=ACTION_TIMEOUT_MS)

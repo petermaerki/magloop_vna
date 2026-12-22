@@ -65,7 +65,7 @@
 
     function createSmith(container, main) {
         const svg = add(container, "svg", {
-            viewBox: "35 12 270 292", role: "img", "aria-label": "Smith chart",
+            viewBox: "35 20 270 284", role: "img", "aria-label": "Smith chart",
         });
         svg.style.width = "55%";
         svg.style.height = "auto";
@@ -108,16 +108,19 @@
             "pointer-events": "none",
         });
         label(labels, "Z₀=50 Ω", {x: 43, y: 297});
+        const resistanceLabelStyle = "paint-order:stroke;stroke:white;stroke-width:3";
         for (const resistance of [0, .2, .5, 1, 2, 5]) {
             const x = resistance === 0 ? -1.045 : (resistance - 1) / (resistance + 1);
             const [px, py] = position(x, .03);
             label(labels, String(resistance), {
                 x: px, y: py, "text-anchor": "middle",
-                style: "paint-order:stroke;stroke:white;stroke-width:3",
+                style: resistanceLabelStyle,
             });
         }
         const [infinityX, infinityY] = position((1_000_000 - 1) / (1_000_000 + 1), .03);
-        label(labels, "∞", {x: infinityX, y: infinityY, "text-anchor": "middle"});
+        label(labels, "∞", {
+            x: infinityX, y: infinityY, "text-anchor": "middle", style: resistanceLabelStyle,
+        });
         for (const reactance of [.25, .5, 1, 2]) {
             for (const sign of [1, -1]) {
                 const [real, imag] = gamma(0, sign * reactance);
@@ -131,9 +134,6 @@
                 });
             }
         }
-        const rotated = label(labels, "phase-rotated display", {
-            x: CX, y: 22, "text-anchor": "middle", "font-size": "9", visibility: "hidden",
-        });
         const parkLabel = add(svg, "g", {visibility: "hidden"});
         label(parkLabel, "park_scan", {x: CX, y: CY + SCALE * .2 + 19, "text-anchor": "middle"});
         const help = add(parkLabel, "a", {
@@ -197,7 +197,7 @@
             const height = 14 * lines.length + 6;
             background.setAttribute("width", width);
             background.setAttribute("height", height);
-            tooltip.setAttribute("transform", `translate(${Math.max(35, Math.min(x + 10, 305 - width))} ${Math.max(12, Math.min(y + 10, 304 - height))})`);
+            tooltip.setAttribute("transform", `translate(${Math.max(35, Math.min(x + 10, 305 - width))} ${Math.max(20, Math.min(y + 10, 304 - height))})`);
         }
 
         function update(data) {
@@ -208,7 +208,6 @@
             hide();
             park.setAttribute("visibility", data.park ? "visible" : "hidden");
             parkLabel.setAttribute("visibility", data.park ? "visible" : "hidden");
-            rotated.setAttribute("visibility", data.model ? "visible" : "hidden");
             if (updateCalibrations) {
                 calibrations.replaceChildren();
                 for (const calibration of data.calibrations) {
@@ -396,7 +395,7 @@
             swr.svg.style.width = "55%";
             swr.svg.style.height = "auto";
             swr.svg.style.marginLeft = "-10.5%";
-            swr.svg.style.marginTop = "1.85%";
+            swr.svg.style.marginTop = ".22%";
             swr.svg.style.flexShrink = "0";
             swr.svg.style.pointerEvents = "none";
             const bars = createBars(root, main);

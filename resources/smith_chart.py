@@ -363,11 +363,6 @@ def smith_chart_svg(
         fig.subplots_adjust(bottom=(4.6 * 0.11 + 1) / 5.6, top=(4.6 * 0.88 + 1) / 5.6)
     _draw_smith_chart(ax)
     _label_smith_chart(ax)
-    if resonance is not None:
-        ax.text(
-            0.5, 1.07, "phase-rotated display",
-            transform=ax.transAxes, ha="center", va="bottom", fontsize=10,
-        )
     if park_scan:
         park_area = Circle(
             (0, 0), PARK_MAX_REFLECTION, facecolor="#808080", edgecolor="#808080",
