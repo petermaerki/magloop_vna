@@ -82,6 +82,11 @@ ungleich null. Mit `--cycles 20` werden 20 Durchläufe ausgeführt. Bei Fehlern
 werden Diagnose-JSON und Konsolenlog unter `test_data_output/` gespeichert.
 Wenn Verbindung oder Kalibrierung fehlschlägt, endet der Test vorzeitig.
 
+Für das NanoVNA V2 Plus4 kann bei passender Messanordnung stattdessen
+`test_data_raw/20261222_082156_nanovna_v2_plus4.json` als SOL-Datei verwendet
+werden; für den S-A-A-2 `test_data_raw/20261222_083414_saa2_bert.json`.
+Gerät und Referenzebene müssen zur Kalibrierung passen.
+
 Für etwa sechs Stunden Messzeit mit einem Verbindungswechsel alle 30 Minuten:
 
 ```bash
@@ -91,6 +96,25 @@ Für etwa sechs Stunden Messzeit mit einem Verbindungswechsel alle 30 Minuten:
 Zusätzlich kommt die Zeit für Verbindungsaufbau und Kalibrierung hinzu. Der
 Scanfortschritt wird laufend geprüft; bei Verbindungs- oder Kalibrierfehlern
 bricht der Test vorzeitig ab. Der Rechner darf nicht in den Ruhezustand gehen.
+
+### Drei VNAs im Dauerwechsel testen
+
+Im Terminal starten:
+
+```bash
+uv build --wheel
+.venv/bin/python -u -m resources.test_browser_vna_round_robin
+```
+
+Port 8001 muss frei sein. Die drei VNAs müssen im dauerhaften Chrome-Testprofil
+bereits freigegeben sein; Freigaben werden nicht umgangen. Der Test identifiziert
+jedes Gerät vor dem Laden seiner zugehörigen SOL-Datei und prüft nach Erreichen
+von `good_scan` eine volle Minute lang den Scanfortschritt. Die Messanordnungen
+müssen zu den hinterlegten Kalibrierungen passen. Fehler und Gerätewechsel
+erscheinen im Terminal und in einer zeitgestempelten Logdatei unter
+`test_data_output/`. Nach Fehlern wird weitergetestet; mit Ctrl+C im Terminal
+wird der Test beendet und die Verbindung getrennt. Der Rechner darf nicht in
+den Ruhezustand gehen.
 
 ### Speichervergleich
 
