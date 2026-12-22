@@ -8,6 +8,8 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 
+from resources.build_info import BUILD_ID
+
 VNA_INFO_TITLE = "magloop_vna HB9ISP VNA info"
 
 
@@ -21,7 +23,7 @@ def create_diagnostic_report(
 ) -> dict[str, Any]:
     return {
         "schema_version": 1,
-        "application": {"name": "magloop_vna", "version": "0.1.0"},
+        "application": {"name": "magloop_vna", "version": "0.1.0", "build": BUILD_ID},
         "browser": {
             "user_agent": user_agent,
             "web_serial_supported": web_serial_supported,

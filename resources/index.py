@@ -14,6 +14,7 @@ from js import document, window
 from pyodide.ffi import JsException
 from pyscript import when
 from resources import constants, lazyload
+from resources.build_info import BUILD_ID
 from resources.calibration_store import (
     STANDARDS,
     decode_calibration_file,
@@ -128,6 +129,7 @@ DEMO_S1P = "20261102_1503_tubby_indoor_saa2_14p1MHz.s1p"
 
 # The buttons must exist before the handlers are registered with @when.
 lazyload.load("div#page_vna", "./resources/page_vna.html")
+document.getElementById("application_build").innerText = f"Build: {BUILD_ID}"
 
 # The Web Serial API does not reveal the tty name (for example /dev/ttyACM0),
 # only the USB vendor and product id.
@@ -443,7 +445,10 @@ def change_prototype_checkbox(event) -> None:
     document.getElementById("prototype_dialog_title").innerText = f"{standard} {impedance} calibration"
     document.getElementById("prototype_dialog_setup_standard").innerText = standard
     schematic = document.getElementById("prototype_dialog_schematic")
-    schematic.src = f"./static/{name}-reference.png"
+    schematic_url = f"./static/{name}-reference.png"
+    if BUILD_ID != "local (development)":
+        schematic_url += f"?v={BUILD_ID}"
+    schematic.src = schematic_url
     schematic.alt = f"{standard} calibration reference"
     dialog = document.getElementById("prototype_dialog")
     dialog.returnValue = "cancel"

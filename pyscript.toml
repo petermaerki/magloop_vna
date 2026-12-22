@@ -10,6 +10,7 @@ packages = [
 "./README.md" = ""
 "./resources/page_vna.html?v=72" = "./resources/page_vna.html"
 "./resources/calibration_sweep.py?v=16" = "./resources/calibration_sweep.py"
+"./resources/build_info.py" = "./resources/build_info.py"
 "./resources/calibration_store.py?v=4" = "./resources/calibration_store.py"
 "./resources/constants.py?v=8" = "./resources/constants.py"
 "./resources/default.py" = "./resources/default.py"

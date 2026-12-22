@@ -46,6 +46,35 @@ In VS Code, choose **PyScript: lokal debuggen** in Run and Debug to build the wh
 [.github/workflows/pages.yml](.github/workflows/pages.yml) builds the wheel (`uv build --wheel`) and deploys the repository to GitHub Pages on every push to `main`.
 In the repository settings, set Pages > Source to "GitHub Actions".
 
+Before publishing, [resources/version_pages.py](resources/version_pages.py) uses the
+full Git commit ID as the deployment build version. In the staged `_site/` copy,
+it replaces the `v` query parameter on local HTML asset links and every PyScript
+file source. PyScript's local destination filenames remain unchanged. The wheel
+is copied to `dist/<commit-id>/`, giving it a new download URL even when the
+Python package version has not changed. External CDN URLs are left unchanged,
+including the pinned PyScript release and the JSPI workaround before it.
+
+The **Info** section and **Download info** JSON (`application.build`) show the
+commit ID. Local development shows `local (development)` instead; publishing
+does not modify the source files or require manually increasing their `?v=`
+numbers. Package version changes still require updating the wheel filename in
+`pyscript.toml`.
+
+An open tab is not automatically reloaded, so an ongoing measurement continues
+with its loaded code. Reload after a successful deployment to use the new
+build. This is automatic cache busting, not a live-update mechanism or an
+archive of immutable releases. A cached entry page, or loading while a deployment
+is changing, can still require a hard reload (`Ctrl-Shift-R`), particularly when
+switching from an older deployment without automatic build versions.
+
+Versioning changes only software download URLs. The site's origin, IndexedDB
+database (`magloop_vna`), schema and keys stay unchanged; publishing does not
+clear IndexedDB, local storage, saved calibrations or settings. Each publication
+refreshes all own program assets together, including unchanged modules. External
+libraries retain their existing cache behavior. Existing Web Serial permissions
+remain associated with the same origin (scheme, host and port); build-version
+query parameters do not request new device permissions.
+
 ## Notes
 
 * `pyscript.toml` lists the wheel by version. If `version` in `pyproject.toml` changes, update the filename in `pyscript.toml`.
@@ -63,5 +92,5 @@ In the repository settings, set Pages > Source to "GitHub Actions".
 * Zoom scans tolerate reverse movement up to 5% of the forward angular movement and up to 10% RMS radial error relative to the fitted circle's radius. Bandwidth estimates do not expand the zoom window. If a circle is unreliable, the search retains its frequency window and retries at finer resolution; after four consecutive invalid fits, it restarts the search and displays a status message.
 * Each zoom and good scan fits the circle and delay together, starting from the previous delay and limiting the fitted delay to ±20% of the initial scan's delay. When the fit is valid, the delay moves 10% of the way from its previous value toward the fitted value. The status shows when the fit reaches the limit. An initial delay of zero cannot be adjusted by a relative percentage. Four or fewer points, a failed or rank-deficient fit, or an unreliable fitted circle leave the previous delay unchanged. Delay adjustments can cause the fitted resonance frequency to drift even for an unchanged recording.
 * The recorded S1P replay reports success only after three consecutive `good_scan` tracking sweeps. This checks the scan state, not frequency drift.
-* For Binary-V2 devices, the first six FIFO records of each segment are discarded. The following records are collected by frequency index without averaging or reconfiguring; if indexes are missing after three reads, the sweep fails.
+* For Binary-V2 devices other than the identified Plus4 class, the first six FIFO records of each segment are discarded. Plus4 keeps the first records. Records are collected by frequency index without averaging or reconfiguring; if indexes are missing after three reads, the sweep fails.
 * The **beep** checkbox is off by default. After each successful `good_scan`, it plays a 200 ms sine tone gliding from 1000 Hz to 500–1500 Hz without delaying the measurement. The final pitch maps Δf (resonance minus target) linearly from −Bint to +Bint and is limited to that range. The audio requires a browser supporting Web Audio and must be enabled by the user. If audio is interrupted or cannot start, an error is shown; enable beep again to retry.

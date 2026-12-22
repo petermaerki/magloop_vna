@@ -79,7 +79,7 @@ def install_binary_v2_test_device(module) -> None:
 
 
 def patch_vna_test_backend(monkeypatch, init, segment) -> None:
-    async def sweep_segment(serial, request, *, timeout_s):
+    async def sweep_segment(serial, request, *, timeout_s, model_key=None):
         return await segment(serial, request)
 
     monkeypatch.setattr(vna_backend, "run_init_sequence", init)

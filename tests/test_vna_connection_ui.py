@@ -611,6 +611,8 @@ def test_vna_info_download_includes_diagnostics_without_measurement_data(ui) -> 
     report = json.loads(data)
     assert filename == "magloop_vna HB9ISP VNA info binary_v2"
     assert report["title"] == "magloop_vna HB9ISP VNA info"
+    assert report["application"]["build"] == module.BUILD_ID
+    assert element("application_build").innerText == f"Build: {module.BUILD_ID}"
     assert report["device_identity"]["serial_number"] == "1234-5678"
     assert report["errors"][0]["message"] == "example failure"
     assert report["support_status"]["hardware_tested"] is False

@@ -522,7 +522,10 @@ def test_bar_help_links_to_description_sections(monkeypatch) -> None:
         assert links[0]["target"] == "magloop_vna_description"
         assert name in sections
     images = [attrs["src"] for tag, attrs in description.elements if tag == "img"]
-    assert len(images) == 5
+    assert {
+        "./static/pocketknife.png",
+        *(f"./static/coupling_{kind}.svg" for kind in ("gamma", "downwards", "squeeze", "turn")),
+    } <= set(images)
     assert all((root / image).is_file() for image in images)
 
 

@@ -48,6 +48,9 @@ jobs:
             --exclude '*.pyc' \
             --exclude '*.egg-info'
 
+      - name: Version deployed assets
+        run: python -m resources.version_pages _site "$GITHUB_SHA"
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
