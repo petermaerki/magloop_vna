@@ -30,7 +30,7 @@ def test_versions_html_config_modules_and_wheel_together(tmp_path):
     original_config = tomllib.loads((site / "pyscript.toml").read_text())
     revision = "a" * 40
 
-    version_pages(site, revision)
+    version_pages(site, revision, "v1.0-1-gaaaaaaa")
 
     config = tomllib.loads((site / "pyscript.toml").read_text())
     assert config["packages"][:2] == ["numpy", "matplotlib"]
@@ -54,6 +54,7 @@ def test_versions_html_config_modules_and_wheel_together(tmp_path):
     assert f'./images/nanovna_h4.jpg?v={revision}' in description
     assert 'https://github.com/hugen79/NanoVNA-H/releases/tag/1.2.52' in description
     assert f'BUILD_ID = "{revision}"' in (site / "resources/build_info.py").read_text()
+    assert 'GIT_COMMIT = "v1.0-1-gaaaaaaa"' in (site / "resources/build_info.py").read_text()
     assert 'BUILD_ID = "local (development)"' in (ROOT / "resources/build_info.py").read_text()
 
 
@@ -62,7 +63,7 @@ def test_new_commit_changes_module_and_wheel_urls_even_with_same_package_version
     configs = []
     for site, revision in zip(sites, ("a" * 40, "b" * 40), strict=True):
         stage_site(site)
-        version_pages(site, revision)
+        version_pages(site, revision, revision[:7])
         configs.append(tomllib.loads((site / "pyscript.toml").read_text()))
     assert configs[0]["packages"][2] != configs[1]["packages"][2]
     assert set(configs[0]["files"]).isdisjoint(configs[1]["files"])
@@ -74,7 +75,7 @@ def test_rejects_invalid_revision_without_modifying_site(tmp_path):
     stage_site(site)
     original = (site / "pyscript.toml").read_bytes()
     with pytest.raises(ValueError, match="commit ID"):
-        version_pages(site, "../../not-a-commit")
+        version_pages(site, "../../not-a-commit", "invalid")
     assert (site / "pyscript.toml").read_bytes() == original
 
 
@@ -97,7 +98,7 @@ def test_preserves_other_query_parameters_and_fragment_in_html(tmp_path):
     )
     revision = "c" * 40
 
-    version_pages(site, revision)
+    version_pages(site, revision, revision[:7])
 
     links = Links()
     links.feed((site / "links.html").read_text())

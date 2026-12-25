@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
@@ -49,7 +51,7 @@ jobs:
             --exclude '*.egg-info'
 
       - name: Version deployed assets
-        run: python -m resources.version_pages _site "$GITHUB_SHA"
+        run: python -m resources.version_pages _site "$GITHUB_SHA" "$(git describe --always --dirty)"
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

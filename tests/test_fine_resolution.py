@@ -555,6 +555,8 @@ def test_demo_download_uses_recorded_calibrated_values(ui, monkeypatch, tmp_path
     assert "! DEMO: interpolated recorded data; not a new VNA measurement.\n" in data
     assert f"! Demo source recording: {module.DEMO_S1P}\n" in data
     assert "! VNA info: Demo VNA\n" in data
+    assert f"! Source: {module.SOURCE_URL}\n" in data
+    assert f"! Commit: {module.GIT_COMMIT}\n" in data
     if mode == "zoom":
         assert (
             f"! Zoom scan: inner grid evaluated {MIN_INNER_ZOOM_REPETITIONS + 1} times and "
@@ -886,6 +888,8 @@ def test_zoom_button_downloads_scan_from_current_good_scan(ui, tmp_path, monkeyp
     frequencies, values = parse_s1p(path)
     assert filename == "20261225_1019_zoom_14p0MHz_antenna.s1p"
     assert "! VNA info: unavailable\n" in data
+    assert f"! Source: {module.SOURCE_URL}\n" in data
+    assert f"! Commit: {module.GIT_COMMIT}\n" in data
     assert "! Browser-reported OS platform: Win32\n" in data
     assert "! magloop_vna package version: unavailable (package metadata not installed);" in data
     assert tuple(frequencies) == expected_frequencies

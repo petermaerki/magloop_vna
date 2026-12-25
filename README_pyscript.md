@@ -68,6 +68,12 @@ does not modify the source files or require manually increasing their `?v=`
 numbers. Package version changes still require updating the wheel filename in
 `pyscript.toml`.
 
+The **Download info** and calibration JSON files include `metadata.source` and
+`metadata.commit`; fine and zoom S1P files contain them as `! Source:` and
+`! Commit:` comments.
+For Pages, the commit is captured with `git describe --always --dirty` when
+building. Locally it defaults to `unavailable (local development)`.
+
 An open tab is not automatically reloaded, so an ongoing measurement continues
 with its loaded code. Reload after a successful deployment to use the new
 build. This is automatic cache busting, not a live-update mechanism or an

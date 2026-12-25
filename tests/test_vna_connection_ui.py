@@ -966,6 +966,8 @@ def test_vna_info_download_includes_diagnostics_without_measurement_data(ui, mon
         "python_version": module.sys.version.split()[0],
         "pyodide_version": "0.28.1",
         "numpy_version": module.np.__version__,
+        "source": "https://github.com/petermaerki/magloop_vna",
+        "commit": "unavailable (local development)",
     }
     assert report["application"]["version"] == "9.8.7"
     assert report["browser"]["user_agent"] == "Browser 123"

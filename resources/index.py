@@ -17,7 +17,7 @@ from js import document, window
 from pyodide.ffi import JsException
 from pyscript import when
 from resources import constants, lazyload
-from resources.build_info import BUILD_ID
+from resources.build_info import BUILD_ID, GIT_COMMIT, SOURCE_URL
 from resources.calibration_store import (
     STANDARDS,
     decode_calibration_file,
@@ -1479,6 +1479,8 @@ def collect_export_metadata() -> dict[str, str]:
         "python_version": sys.version.split()[0],
         "pyodide_version": getattr(pyodide, "__version__", "unavailable"),
         "numpy_version": np.__version__,
+        "source": SOURCE_URL,
+        "commit": GIT_COMMIT,
     }
 
 
@@ -1491,6 +1493,8 @@ def s1p_metadata_comments(metadata: Mapping[str, str]) -> tuple[str, ...]:
         f"PyScript source: {metadata['pyscript_source']}",
         f"Python: {metadata['python_version']}; Pyodide: {metadata['pyodide_version']}; "
         f"NumPy: {metadata['numpy_version']}",
+        f"Source: {metadata['source']}",
+        f"Commit: {metadata['commit']}",
     )
 
 

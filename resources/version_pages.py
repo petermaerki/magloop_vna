@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from resources.build_info import BUILD_ID
+from resources.build_info import BUILD_ID, GIT_COMMIT
 
 HTML_URL = re.compile(r"""(\b(?:src|href|config)\s*=\s*)(["'])(.*?)\2""")
 
@@ -25,9 +25,11 @@ def versioned_url(url: str, revision: str) -> str:
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
-def version_pages(site: Path, revision: str) -> None:
+def version_pages(site: Path, revision: str, git_commit: str) -> None:
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
         raise ValueError("The Pages build requires a full, lowercase Git commit ID")
+    if not git_commit.strip():
+        raise ValueError("The Pages build requires a Git description")
     config_path = site / "pyscript.toml"
     config_text = config_path.read_text(encoding="utf-8")
     config = tomllib.loads(config_text)
@@ -58,9 +60,12 @@ def version_pages(site: Path, revision: str) -> None:
     text = build_info.read_text(encoding="utf-8")
     if text.count(original) != 1:
         raise ValueError("Cannot set the deployment build identity")
-    build_info.write_text(
-        text.replace(original, f"BUILD_ID = {json.dumps(revision)}"), encoding="utf-8"
-    )
+    commit_original = f"GIT_COMMIT = {json.dumps(GIT_COMMIT)}"
+    if text.count(commit_original) != 1:
+        raise ValueError("Cannot set the deployment Git description")
+    text = text.replace(original, f"BUILD_ID = {json.dumps(revision)}")
+    text = text.replace(commit_original, f"GIT_COMMIT = {json.dumps(git_commit)}")
+    build_info.write_text(text, encoding="utf-8")
     for path in site.rglob("*.html"):
         text = path.read_text(encoding="utf-8")
         text = HTML_URL.sub(
@@ -78,10 +83,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", type=Path, help="staged Pages directory, not the source tree")
     parser.add_argument("revision", help="full Git commit ID")
+    parser.add_argument("git_commit", help="Git description of the source tree")
     args = parser.parse_args()
     if args.site.resolve() == Path(__file__).resolve().parents[1]:
         parser.error("Refusing to version the source tree; pass the staged Pages directory")
-    version_pages(args.site, args.revision)
+    version_pages(args.site, args.revision, args.git_commit)
     print(f"Pages build: {args.revision}")
 
 

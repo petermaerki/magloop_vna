@@ -312,6 +312,8 @@ def test_calibration_file_load_save_and_device_persistence(
         "python_version": module.sys.version.split()[0],
         "pyodide_version": "0.28.1",
         "numpy_version": module.np.__version__,
+        "source": module.SOURCE_URL,
+        "commit": module.GIT_COMMIT,
     }
     assert exported_measurements == file_measurements
     assert exported_text == "file description"
