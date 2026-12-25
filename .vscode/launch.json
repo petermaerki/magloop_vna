@@ -52,6 +52,17 @@
             "justMyCode": false
         },
         {
+            "name": "VNA: Round-Robin-Dauertest bis Abbruch",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "resources.test_browser_vna_round_robin",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "preLaunchTask": "Build wheel for local debug",
+            "justMyCode": false
+        },
+        {
             "name": "VNA: Speichertest bis Abbruch",
             "type": "debugpy",
             "request": "launch",

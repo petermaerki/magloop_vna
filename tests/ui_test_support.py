@@ -27,7 +27,7 @@ def ui(monkeypatch: pytest.MonkeyPatch):
                 defaultValue="default text",
                 value="default text",
                 classList=MagicMock(),
-                style=SimpleNamespace(width=""),
+                style=SimpleNamespace(width="", setProperty=MagicMock()),
                 close=MagicMock(),
                 appendChild=MagicMock(),
                 getBoundingClientRect=MagicMock(
@@ -37,7 +37,9 @@ def ui(monkeypatch: pytest.MonkeyPatch):
         return elements[name]
 
     js = ModuleType("js")
-    js.document = SimpleNamespace(getElementById=element, activeElement=None)
+    js.document = SimpleNamespace(
+        getElementById=element, activeElement=None, querySelector=MagicMock(return_value=None)
+    )
     js.window = SimpleNamespace(
         navigator=SimpleNamespace(),
         clearPyScriptErrors=MagicMock(),

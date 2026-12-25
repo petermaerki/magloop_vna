@@ -76,6 +76,11 @@
             width: 2 * LIMIT * SCALE, height: 2 * LIMIT * SCALE,
         });
         const plot = add(svg, "g", {"clip-path": `url(#${clipId})`});
+        add(plot, "rect", {
+            x: CX - LIMIT * SCALE, y: CY - LIMIT * SCALE,
+            width: 2 * LIMIT * SCALE, height: 2 * LIMIT * SCALE,
+            fill: "white", "pointer-events": "none",
+        });
         const loadedFill = add(plot, "path", {fill: GREEN, opacity: ".15"});
         const intrinsicFill = add(plot, "path", {fill: BLUE, opacity: ".15"});
         const park = add(plot, "circle", {

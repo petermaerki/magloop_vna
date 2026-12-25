@@ -110,6 +110,7 @@ def encode_calibration_file(
     text: str,
     *,
     vna_identity: Mapping[str, object] | None = None,
+    metadata: Mapping[str, str] | None = None,
 ) -> str:
     if set(measurements) != set(STANDARDS):
         raise ValueError("A calibration file requires SHORT, OPEN and LOAD")
@@ -117,7 +118,10 @@ def encode_calibration_file(
         raise ValueError("Calibration file requires a VNA identity")
     identity = dict(vna_identity)
     _validate_vna_identity(identity)
-    record: dict[str, object] = {
+    record: dict[str, object] = {}
+    if metadata is not None:
+        record["metadata"] = dict(metadata)
+    record.update({
         "version": 2,
         "text": text,
         "standards": {
@@ -125,7 +129,7 @@ def encode_calibration_file(
             for name in STANDARDS
         },
         "vna_identity": identity,
-    }
+    })
     data = json.dumps(record, allow_nan=False, indent=2)
     decode_calibration_file(data)
     return data

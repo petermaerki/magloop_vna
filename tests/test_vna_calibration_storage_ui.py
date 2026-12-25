@@ -216,9 +216,16 @@ def file_measurements() -> dict[str, CalibrationMeasurement]:
 
 @pytest.mark.parametrize("has_identity", [False, True])
 def test_calibration_file_load_save_and_device_persistence(
-    ui, file_measurements, has_identity
+    ui, file_measurements, has_identity, monkeypatch
 ) -> None:
     module, element = ui
+    element("serial_device_info").innerText = "USB 1234:5678. Model: VNA."
+    module.window.navigator = SimpleNamespace(
+        userAgentData=SimpleNamespace(platform="Linux"), userAgent="Browser 123"
+    )
+    module.document.querySelector.return_value = SimpleNamespace(src="https://example.test/core.js")
+    monkeypatch.setattr(module, "version", lambda _name: "9.8.7")
+    monkeypatch.setattr(module.pyodide, "__version__", "0.28.1", raising=False)
     data = module.encode_calibration_file(
         file_measurements,
         "file description",
@@ -294,6 +301,18 @@ def test_calibration_file_load_save_and_device_persistence(
         download.call_args.args[0]
     )
     exported_file = json.loads(download.call_args.args[0])
+    assert next(iter(exported_file)) == "metadata"
+    assert exported_file["metadata"] == {
+        "vna_info": "USB 1234:5678. Model: VNA.",
+        "browser_platform": "Linux",
+        "browser_user_agent": "Browser 123",
+        "package_version": "9.8.7",
+        "page_build": module.BUILD_ID,
+        "pyscript_source": "https://example.test/core.js",
+        "python_version": module.sys.version.split()[0],
+        "pyodide_version": "0.28.1",
+        "numpy_version": module.np.__version__,
+    }
     assert exported_measurements == file_measurements
     assert exported_text == "file description"
     assert exported_file["vna_identity"]["serial_number"] == (

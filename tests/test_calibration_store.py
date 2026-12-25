@@ -1,4 +1,6 @@
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 from resources.calibration_store import (
@@ -10,6 +12,29 @@ from resources.calibration_store import (
     encode_text,
 )
 from resources.calibration_sweep import CalibrationMeasurement
+
+
+def test_s1p_prefix_and_description_survive_browser_reload() -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if chrome is None:
+        pytest.skip("Chrome or Chromium is required for IndexedDB tests")
+    resources = Path(__file__).resolve().parents[1] / "resources"
+    with playwright.sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=True, executable_path=chrome)
+        page = browser.new_page(timezone_id="Europe/Zurich")
+        page.goto((resources / "page_vna.html").as_uri())
+        page.add_script_tag(path=str(resources / "calibration_store.js"))
+        page.clock.set_fixed_time("2026-12-25T09:19:00Z")
+        assert page.evaluate("calibrationFiles.suggestS1pPrefix('zoom', '1p9')") == (
+            "20261225_1019_zoom_1p9MHz_"
+        )
+        assert page.evaluate("calibrationFiles.suggestS1pPrefix('fine', '')") == "20261225_1019_fine_"
+        page.evaluate("calibrationStore.saveSetting('fine_scan_filename', 'antenna xy')")
+        page.reload()
+        page.add_script_tag(path=str(resources / "calibration_store.js"))
+        assert page.evaluate("calibrationStore.loadSetting('fine_scan_filename')") == "antenna xy"
+        browser.close()
 
 
 def test_measurement_and_text_round_trip_separately() -> None:

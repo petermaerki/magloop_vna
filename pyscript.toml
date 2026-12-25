@@ -31,4 +31,4 @@ packages = [
 "./resources/vna_text_shell.py?v=1" = "./resources/vna_text_shell.py"
 "./src/magloop_vna/main.py" = "./magloop_vna/main.py"
 "./demo/demo.json?v=2" = "./demo/demo.json"
-"./demo/20261102_1503_tubby_indoor_saa2_14p1MHz.s1p?v=1" = "./demo/20261102_1503_tubby_indoor_saa2_14p1MHz.s1p"
+"./demo/20261224_1035_dekagon_slackline_par_haus_ub_5m746_H51_14MHz.s1p?v=1" = "./demo/20261224_1035_dekagon_slackline_par_haus_ub_5m746_H51_14MHz.s1p"

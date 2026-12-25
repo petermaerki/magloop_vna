@@ -80,6 +80,8 @@ class VnaSettingsUi:
                 or not 0 <= pause <= constants.MAX_PAUSE_BETWEEN_GOOD_SCANS_MS
             ):
                 raise ValueError(message)
+        elif name == "fine_scan_filename":
+            pass
         else:
             raise ValueError(f"Unknown setting: {name}")
 
@@ -102,6 +104,9 @@ class VnaSettingsUi:
     def report_errors(self) -> None:
         self.document.getElementById("settings_storage_status").innerText = " ".join(
             self.errors.values()
+        )
+        self.document.getElementById("fine_scan_filename_storage_status").innerText = (
+            self.errors.get("fine_scan_filename", "")
         )
 
     def queue_storage(self, name: str, value: str) -> None:
@@ -137,7 +142,7 @@ class VnaSettingsUi:
         self,
         names: tuple[str, ...] = (
             "diagram_width", "target_resonance", "step_ratio_initial", "good_pts",
-            "pause_between_good_scans",
+            "pause_between_good_scans", "fine_scan_filename",
         ),
     ) -> None:
         for name in names:

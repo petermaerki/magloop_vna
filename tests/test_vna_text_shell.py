@@ -5,6 +5,7 @@ from resources.vna_backend import (
     UnsupportedVnaProtocolError,
     connect_vna,
 )
+from resources.vna_text_shell import TextShellResponseError
 
 
 class ScriptedSerial:
@@ -123,6 +124,56 @@ def test_h4_scan_mask_framing_parses_frequency_and_s11() -> None:
         b"scan 100000 200000 2 0b001\r",
         b"scan 100000 200000 2 0b110\r",
     ]
+
+
+def test_unexpected_help_response_stops_before_s11_and_requires_reconnect() -> None:
+    responses = _responses(info="NanoVNA-H4", version="0.7.1")
+    responses.insert(3, b"\r\nch> ")
+    responses += _sweep_responses(
+        mode="scan-mask", start_hz=100_000, stop_hz=200_000, points=2
+    )
+    serial = ScriptedSerial(responses)
+
+    async def read_sweep() -> None:
+        device = await connect_vna(serial)
+        await device.initialize()
+        with pytest.raises(TextShellResponseError, match="Invalid frequency response.*help"):
+            await device.sweep(start_hz=100_000, stop_hz=200_000, points=2)
+        with pytest.raises(RuntimeError, match="reconnect before sweeping"):
+            await device.sweep(start_hz=100_000, stop_hz=200_000, points=2)
+
+    asyncio.run(read_sweep())
+    assert serial.writes[-1] == b"scan 100000 200000 2 0b001\r"
+
+
+@pytest.mark.parametrize(
+    ("frequencies", "data", "error", "last_command"),
+    [
+        ("100000\r\n200001", "0 0 0 0\r\n0 0 0 0", "frequency grid", "0b001"),
+        ("100000\r\n200000", "nan 0 0 0\r\n0 0 0 0", "Non-finite", "0b110"),
+    ],
+)
+def test_text_shell_rejects_invalid_sweep_responses(
+    frequencies, data, error, last_command
+) -> None:
+    serial = ScriptedSerial(
+        _responses(info="NanoVNA-H4", version="0.7.1")
+        + [
+            f"scan 100000 200000 2 0b001\r\n{frequencies}\r\nch> ".encode(),
+            f"scan 100000 200000 2 0b110\r\n{data}\r\nch> ".encode(),
+        ]
+    )
+
+    async def read_sweep() -> None:
+        device = await connect_vna(serial)
+        await device.initialize()
+        with pytest.raises(TextShellResponseError, match=error):
+            await device.sweep(start_hz=100_000, stop_hz=200_000, points=2)
+        with pytest.raises(RuntimeError, match="reconnect before sweeping"):
+            await device.sweep(start_hz=100_000, stop_hz=200_000, points=2)
+
+    asyncio.run(read_sweep())
+    assert serial.writes[-1].decode().strip().endswith(last_command)
 
 
 def test_h4_legacy_scan_reads_frequency_and_data_commands() -> None:

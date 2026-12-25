@@ -72,12 +72,12 @@
     }
 
     globalThis.calibrationFiles = {
-        suggestS1pName(frequency) {
+        suggestS1pPrefix(mode, frequency) {
             const now = new Date();
             const pad = value => String(value).padStart(2, "0");
             const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(pad).join("");
             const time = [now.getHours(), now.getMinutes()].map(pad).join("");
-            return `${date}_${time}_antenna_xy_${frequency}MHz.s1p`;
+            return `${date}_${time}_${mode}_${frequency ? `${frequency}MHz_` : ""}`;
         },
         saveS1p(data, filename) {
             download(data, filename, "text/plain");

@@ -9,6 +9,7 @@ from resources.calibration_sweep import (
     CalibrationMeasurement,
     SweepSegment,
 )
+from resources.vna_text_shell import TextShellResponseError
 
 from magloop_vna.vna import DeviceInfo, SweepResult
 from magloop_vna.vna_scan_peter import ScanState
@@ -17,6 +18,32 @@ from ui_test_support import (
     patch_vna_test_backend,
     ui as ui,
 )
+
+
+def test_demo_and_vna_source_helpers(ui) -> None:
+    module, _ = ui
+    module.demo_source = None
+    module.web_serial = None
+    module.vna_sweep_supported = False
+    module.sol_calibration = None
+
+    assert not module.demo_mode_active()
+    assert not module.vna_connection_active()
+    assert not module.supported_vna_available()
+    assert not module.sweep_source_available()
+    assert not module.resonance_sweep_calibration_available()
+
+    module.web_serial = object()
+    assert module.vna_connection_active()
+    assert not module.supported_vna_available()
+    module.vna_sweep_supported = True
+    assert module.supported_vna_available()
+    assert module.sweep_source_available()
+
+    module.demo_source = object()
+    assert module.demo_mode_active()
+    assert module.sweep_source_available()
+    assert module.resonance_sweep_calibration_available()
 
 
 def test_calibration_device_id_prefers_serial_and_uses_usb_model_fallback(ui) -> None:
@@ -257,6 +284,217 @@ def test_open_port_retries_transient_connection_failure(
         for warning in module.vna_diagnostic_report["warnings"]
     )
     assert saved_settings[module.LAST_VNA_PORT_SETTING] == "0483:5740"
+
+
+@pytest.mark.parametrize(
+    "scenario", [
+        "success", "recover_after_second", "repeated_errors", "reconnect_error",
+        "transient_reopen", "changed_identity", "close_error", "late_error",
+    ]
+)
+def test_first_invalid_text_shell_sweep_retries_with_a_limit(ui, monkeypatch, scenario) -> None:
+    module, element = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    transports = []
+    devices = []
+    calls = []
+    delays = []
+
+    class Serial:
+        def __init__(self, selected_port):
+            assert selected_port is port
+            self.closed = False
+            self.opened = False
+            transports.append(self)
+
+        async def open(self):
+            if (
+                scenario == "reconnect_error" and len(transports) >= 2
+                or scenario == "transient_reopen" and len(transports) == 2
+            ):
+                raise OSError("reopen failed")
+            self.opened = True
+
+        async def close(self):
+            self.closed = True
+            if not self.opened:
+                raise OSError("port was not opened")
+
+    class Device:
+        def __init__(self, serial):
+            self.serial = serial
+            self.info = DeviceInfo(
+                model="NanoVNA-H4",
+                protocol="text-shell",
+                firmware_version="0.7.1",
+                serial_number=(
+                    "different" if scenario == "changed_identity" and devices else "original"
+                ),
+                model_key="nanovna-h4",
+            )
+            devices.append(self)
+
+        async def initialize(self):
+            pass
+
+        async def close(self):
+            if scenario == "close_error":
+                raise OSError("close failed")
+            await self.serial.close()
+
+        async def sweep(self, *, start_hz, stop_hz, points):
+            calls.append(self)
+            if (
+                (scenario != "late_error" and len(calls) == 1)
+                or scenario == "repeated_errors"
+                or (scenario == "recover_after_second" and len(calls) == 2)
+                or (scenario == "late_error" and len(calls) == 2)
+            ):
+                raise TextShellResponseError("Invalid frequency response: 'help'")
+            step = (stop_hz - start_hz) // (points - 1)
+            return SweepResult(tuple(start_hz + i * step for i in range(points)), (0j,) * points)
+
+    async def request_port():
+        return port
+
+    async def identify(serial):
+        return Device(serial)
+
+    async def restore(*_args):
+        pass
+
+    async def no_wait(delay, _stop_event):
+        delays.append(delay)
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "connect_vna", identify)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module, "restore_calibration", restore)
+    monkeypatch.setattr(module, "show_calibration", lambda: None)
+    monkeypatch.setattr(module, "wait_between_scans", no_wait)
+    monkeypatch.setattr(module, "calibration_grid", lambda: (SweepSegment(100_000, 100, 2),))
+    monkeypatch.setattr(
+        module, "update_smith_chart",
+        lambda: module.request_sweep_stop()
+        if scenario in ("success", "recover_after_second", "transient_reopen") else None,
+    )
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+    saved = CalibrationMeasurement((100_000, 100_000_000), (0j, 0j))
+
+    async def run():
+        assert await module.open_port()
+        module.calibration_measurements["short"] = saved
+        await module.run_sweep()
+
+    asyncio.run(run())
+    assert module.calibration_measurements["short"] is saved
+    expected_transports = {
+        "success": 2, "recover_after_second": 3, "repeated_errors": 4, "reconnect_error": 4,
+        "transient_reopen": 3, "changed_identity": 2, "close_error": 1, "late_error": 1,
+    }
+    assert len(transports) == expected_transports[scenario]
+    attempts = 1 if scenario == "close_error" else len(transports) - 1
+    assert [delay for delay in delays if delay] == [0.3] * attempts
+    if scenario in ("success", "recover_after_second", "transient_reopen"):
+        assert transports[0].closed
+        if scenario in ("transient_reopen", "recover_after_second"):
+            assert transports[1].closed and not transports[2].closed
+        else:
+            assert not transports[1].closed
+        if scenario != "transient_reopen":
+            assert calls == devices
+        assert module.latest_measurement.frequencies_hz == (100_000, 100_100)
+        assert module.vna_device is devices[-1]
+        assert any("Initial VNA sweep failed" in item for item in module.vna_diagnostic_report["warnings"])
+    elif scenario == "late_error":
+        assert not transports[0].closed
+        assert "Invalid frequency response" in element("serial_output").innerText
+    elif scenario == "close_error":
+        assert module.web_serial is None
+        assert "Could not close the VNA connection" in element("serial_output").innerText
+    else:
+        assert transports[0].closed
+        if scenario == "repeated_errors":
+            assert len(calls) == 4
+            assert "Invalid frequency response" in element("serial_output").innerText
+        else:
+            assert transports[1].closed
+            assert module.web_serial is None
+            assert (
+                "reopen failed" if scenario == "reconnect_error" else "identity changed"
+            ) in element("serial_output").innerText
+
+
+def test_extra_prompt_recovers_through_real_text_shell_driver(ui, monkeypatch) -> None:
+    module, _ = ui
+    port = SimpleNamespace(
+        getInfo=lambda: SimpleNamespace(usbVendorId=0x0483, usbProductId=0x5740)
+    )
+    transports = []
+    identification = (
+        b"\r\nch> info\r\nNanoVNA-H4\r\nch> "
+        b"version\r\n0.7.1\r\nch> "
+    )
+    help_response = b"help\r\ninfo version scan\r\nch> "
+    sweep_response = (
+        b"scan 100000 100100 2 0b001\r\n100000\r\n100100\r\nch> "
+        b"scan 100000 100100 2 0b110\r\n0.1 0.2 0 0\r\n0.3 0.4 0 0\r\nch> "
+    )
+
+    class Serial:
+        def __init__(self, selected_port):
+            assert selected_port is port
+            self.closed = False
+            self.writes = []
+            extra_prompt = b"\r\nch> " if not transports else b""
+            self.responses = bytearray(
+                identification + extra_prompt + help_response + sweep_response
+            )
+            transports.append(self)
+
+        async def open(self):
+            pass
+
+        async def close(self):
+            self.closed = True
+
+        async def write(self, data):
+            self.writes.append(data)
+
+        async def read_exactly(self, size, timeout=3.0):
+            if len(self.responses) < size:
+                raise TimeoutError("scripted response exhausted")
+            data = bytes(self.responses[:size])
+            del self.responses[:size]
+            return data
+
+    async def request_port():
+        return port
+
+    async def restore(*_args):
+        pass
+
+    monkeypatch.setattr(module, "WebSerial", Serial)
+    monkeypatch.setattr(module, "restore_settings", restore)
+    monkeypatch.setattr(module, "restore_calibration", restore)
+    monkeypatch.setattr(module, "show_calibration", lambda: None)
+    monkeypatch.setattr(module, "calibration_grid", lambda: (SweepSegment(100_000, 100, 2),))
+    monkeypatch.setattr(module, "update_smith_chart", module.request_sweep_stop)
+    module.window.navigator.serial = SimpleNamespace(requestPort=request_port)
+
+    async def run():
+        assert await module.open_port()
+        await module.run_sweep()
+
+    asyncio.run(run())
+    assert len(transports) == 2
+    assert transports[0].closed and not transports[1].closed
+    assert transports[0].writes[-1] == b"scan 100000 100100 2 0b001\r"
+    assert transports[1].writes[-1] == b"scan 100000 100100 2 0b110\r"
+    assert module.latest_measurement.frequencies_hz == (100_000, 100_100)
+    assert module.latest_measurement.s11_raw == (0.1 + 0.2j, 0.3 + 0.4j)
 
 
 @pytest.mark.parametrize(
@@ -557,15 +795,22 @@ def test_vna_info_button_is_hidden_until_a_connection_attempt(ui) -> None:
     assert not button.disabled
 
 
-def test_s1p_button_is_visible_only_with_connected_vna(ui) -> None:
+def test_s1p_button_is_visible_with_connected_vna_or_demo(ui) -> None:
     module, element = ui
     button = element("fine_scan_open")
+    zoom_button = element("zoom_scan_open")
+    download_label = element("s1p_download_label")
 
     module.update_prototype_standard_controls()
     assert button.hidden
+    assert zoom_button.hidden
+    assert download_label.hidden
     module.demo_source = object()
     module.update_prototype_standard_controls()
-    assert button.hidden
+    assert not button.hidden
+    assert not zoom_button.hidden
+    assert zoom_button.disabled
+    assert not download_label.hidden
     module.demo_source = None
     module.web_serial = object()
     module.update_prototype_standard_controls()
@@ -577,13 +822,58 @@ def test_s1p_button_is_visible_only_with_connected_vna(ui) -> None:
     module.connection_in_progress = False
     module.update_prototype_standard_controls()
     assert not button.hidden
+    assert not zoom_button.hidden
+    assert zoom_button.disabled
+    assert not download_label.hidden
     module.web_serial = None
     module.update_prototype_standard_controls()
     assert button.hidden
+    assert zoom_button.hidden
+    assert download_label.hidden
 
 
-def test_vna_info_download_includes_diagnostics_without_measurement_data(ui) -> None:
+def test_zoom_s1p_button_requires_a_valid_good_scan(ui) -> None:
     module, element = ui
+    button = element("zoom_scan_open")
+    module.web_serial = object()
+    module.vna_device = object()
+    module.resonance_search = SimpleNamespace(state=ScanState.GOOD_SCAN)
+    module.update_prototype_standard_controls()
+    assert not button.hidden
+    assert button.disabled
+
+    result = SimpleNamespace(
+        state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
+        f_res=14_000_000, bint_est=20_000, circle_ok=True, tau_s=0, tau_limit_reached=False,
+    )
+    module.publish_resonance_result(result)
+    assert not button.hidden
+    assert button.disabled
+
+    element("search_resonance").checked = True
+    module.sweep_running = True
+    module.update_prototype_standard_controls()
+    assert not button.disabled
+
+    module.sweep_running = False
+    module.update_prototype_standard_controls()
+    assert button.disabled
+
+    result.state_after = ScanState.INITIAL_SCAN
+    module.resonance_search.state = ScanState.INITIAL_SCAN
+    module.publish_resonance_result(result)
+    assert not button.hidden
+    assert button.disabled
+
+
+def test_vna_info_download_includes_diagnostics_without_measurement_data(ui, monkeypatch) -> None:
+    module, element = ui
+    module.window.navigator = SimpleNamespace(
+        userAgentData=SimpleNamespace(platform="Linux"), userAgent="Browser 123"
+    )
+    module.document.querySelector.return_value = SimpleNamespace(src="https://example.test/core.js")
+    monkeypatch.setattr(module, "version", lambda _name: "9.8.7")
+    monkeypatch.setattr(module.pyodide, "__version__", "0.28.1", raising=False)
     module._start_vna_diagnostics()
     module.vna_diagnostic_report["device_identity"] = {
         "protocol_family": "binary-v2",
@@ -609,6 +899,17 @@ def test_vna_info_download_includes_diagnostics_without_measurement_data(ui) -> 
     module.window.calibrationFiles.save.assert_called_once()
     data, filename = module.window.calibrationFiles.save.call_args.args
     report = json.loads(data)
+    assert next(iter(report)) == "metadata"
+    assert report["metadata"] == {
+        "browser_platform": "Linux",
+        "pyscript_source": "https://example.test/core.js",
+        "python_version": module.sys.version.split()[0],
+        "pyodide_version": "0.28.1",
+        "numpy_version": module.np.__version__,
+    }
+    assert report["application"]["version"] == "9.8.7"
+    assert report["browser"]["user_agent"] == "Browser 123"
+    assert module.vna_diagnostic_report["application"]["version"] != "9.8.7"
     assert filename == "magloop_vna HB9ISP VNA info binary_v2"
     assert report["title"] == "magloop_vna HB9ISP VNA info"
     assert report["application"]["build"] == module.BUILD_ID

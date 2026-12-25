@@ -24,6 +24,10 @@ _VERSION_RE = re.compile(r"(?<!\d)(\d+)\.(\d+)(?:\.(\d+))?")
 _SERIAL_RE = re.compile(r"\bsn\s*:", re.IGNORECASE)
 
 
+class TextShellResponseError(ValueError):
+    """A text-shell sweep returned an invalid response."""
+
+
 async def connect_text_shell_device(
     serial: AsyncSerialTransport,
     initial_response: bytes,
@@ -221,6 +225,8 @@ def _frequency_axis(
         raise ValueError(
             f"VNA returned {len(rows)} frequencies for a {points}-point sweep"
         )
+    if any(not math.isfinite(row[0]) for row in rows):
+        raise ValueError("Non-finite value in frequency response")
     frequencies = tuple(round(row[0]) for row in rows)
     if any(
         not math.isclose(row[0], frequency, rel_tol=0.0, abs_tol=0.001)
@@ -242,6 +248,8 @@ def _s11_values(
         raise ValueError(
             f"VNA returned {len(rows)} S11 values for a {points}-point sweep"
         )
+    if any(not math.isfinite(value) for row in rows for value in row[:2]):
+        raise ValueError("Non-finite value in S11 response")
     return tuple(complex(row[0], row[1]) for row in rows)
 
 
@@ -332,6 +340,9 @@ class TextShellDevice:
         except OSError:
             self._synchronized = False
             raise
+        except (ValueError, OverflowError) as error:
+            self._synchronized = False
+            raise TextShellResponseError(str(error)) from error
         return result
 
     async def _read_sweep(
@@ -343,38 +354,30 @@ class TextShellDevice:
     ) -> SweepResult:
         if self._sweep_mode == "scan-mask":
             prefix = f"scan {start_hz} {stop_hz} {points}"
-            frequency_lines = await _execute_command(
-                self._serial,
-                f"{prefix} 0b001",
-                timeout_s=timeout_s,
-            )
-            data_lines = await _execute_command(
-                self._serial,
-                f"{prefix} 0b110",
-                timeout_s=timeout_s,
-            )
+            frequency_command = f"{prefix} 0b001"
+            data_command = f"{prefix} 0b110"
         else:
             await _execute_command(
                 self._serial,
                 f"{self._sweep_mode} {start_hz} {stop_hz} {points}",
                 timeout_s=timeout_s,
             )
-            frequency_lines = await _execute_command(
-                self._serial,
-                "frequencies",
-                timeout_s=timeout_s,
-            )
-            data_lines = await _execute_command(
-                self._serial,
-                "data 0",
-                timeout_s=timeout_s,
-            )
+            frequency_command = "frequencies"
+            data_command = "data 0"
+        frequency_lines = await _execute_command(
+            self._serial, frequency_command, timeout_s=timeout_s
+        )
+        frequencies = _frequency_axis(
+            frequency_lines, points, masked_scan=self._sweep_mode == "scan-mask"
+        )
+        step_hz = (stop_hz - start_hz) // (points - 1)
+        if frequencies != tuple(start_hz + index * step_hz for index in range(points)):
+            raise ValueError("VNA returned an unexpected frequency grid")
+        data_lines = await _execute_command(
+            self._serial, data_command, timeout_s=timeout_s
+        )
         return SweepResult(
-            frequency_hz=_frequency_axis(
-                frequency_lines,
-                points,
-                masked_scan=self._sweep_mode == "scan-mask",
-            ),
+            frequency_hz=frequencies,
             s11_raw=_s11_values(
                 data_lines,
                 points,

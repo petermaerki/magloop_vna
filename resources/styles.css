@@ -35,13 +35,72 @@ dialog#loading {
     width: 64rem;
 }
 
+#fine_scan_dialog.fine-scan-progress #fine_scan_header {
+    background: linear-gradient(
+        to right,
+        #bbf7d0 0%,
+        #bbf7d0 var(--fine-scan-progress, 0%),
+        white var(--fine-scan-progress, 0%),
+        white 100%
+    );
+}
+
+#fine_scan_dialog.fine-scan-zoom #fine_scan_header > p {
+    margin-top: 0.125rem;
+    line-height: 1.15;
+}
+
+#fine_scan_dialog.fine-scan-zoom #fine_scan_filename_label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.35rem;
+    margin-top: 0.125rem;
+    line-height: 1.15;
+}
+
+#fine_scan_dialog.fine-scan-zoom #fine_scan_filename_label > span {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 100%;
+}
+
+#fine_scan_dialog.fine-scan-zoom #fine_scan_filename_prefix {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+#fine_scan_dialog.fine-scan-zoom #fine_scan_filename_storage_status:empty {
+    display: none;
+}
+
+#fine_scan_dialog.fine-scan-complete,
+#fine_scan_dialog.fine-scan-complete::backdrop {
+    background: #bbf7d0;
+}
+
+#fine_scan_chart {
+    background: white;
+}
+
 #prototype_dialog_ok:disabled {
     opacity: 0.5;
     cursor: not-allowed;
 }
 
-#fine_scan_start:disabled {
+#fine_scan_save:disabled {
     background-color: #94a3b8;
+    cursor: not-allowed;
+}
+
+#zoom_scan_open:disabled {
+    color: #64748b;
+    background-color: #e2e8f0;
+    border-color: #cbd5e1;
     cursor: not-allowed;
 }
 

@@ -33,6 +33,60 @@ def test_diagram_width_updates_and_rejects_invalid_values(ui) -> None:
     asyncio.run(run())
 
 
+def test_filename_description_persists_and_late_restore_does_not_overwrite_edit(ui) -> None:
+    module, element = ui
+    records = {"fine_scan_filename": "old antenna"}
+
+    class Store:
+        async def saveSetting(self, name, value):
+            records[name] = value
+
+        async def loadSetting(self, name):
+            started.set()
+            await finish.wait()
+            return records[name]
+
+    async def run():
+        nonlocal started, finish
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        module.window.calibrationStore = Store()
+        restore = asyncio.create_task(module.settings_ui.restore(("fine_scan_filename",)))
+        await started.wait()
+        element("fine_scan_filename").value = "new antenna"
+        module.change_fine_scan_filename(None)
+        finish.set()
+        await restore
+        await module.setting_tasks["fine_scan_filename"]
+        assert records["fine_scan_filename"] == "new antenna"
+        assert element("fine_scan_filename").value == "new antenna"
+
+        module.setting_edits.clear()
+        element("fine_scan_filename").value = ""
+        await module.settings_ui.restore(("fine_scan_filename",))
+        assert element("fine_scan_filename").value == "new antenna"
+
+    started = finish = None
+    asyncio.run(run())
+
+
+def test_filename_description_storage_failure_is_visible(ui) -> None:
+    module, element = ui
+
+    class Store:
+        async def saveSetting(self, name, value):
+            raise RuntimeError("database unavailable")
+
+    async def run():
+        module.window.calibrationStore = Store()
+        element("fine_scan_filename").value = "antenna"
+        module.change_fine_scan_filename(None)
+        await module.setting_tasks["fine_scan_filename"]
+        assert "database unavailable" in element("fine_scan_filename_storage_status").innerText
+
+    asyncio.run(run())
+
+
 def test_scan_options_validate_save_and_restore(ui) -> None:
     module, element = ui
     records = {}

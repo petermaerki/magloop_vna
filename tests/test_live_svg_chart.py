@@ -1,10 +1,12 @@
 import json
 import math
 import shutil
+from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
+from PIL import Image
 from resources.calibration_sweep import CalibrationMeasurement
 from resources.smith_chart import smith_chart_data, smith_chart_svg
 from resources.test_recordings import scan_recording
@@ -42,6 +44,137 @@ def render(page, data):
         "data => window.updateLiveSvgChart(document.getElementById('smith_chart_plot'), data)",
         data,
     )
+
+
+@pytest.mark.parametrize("background", ["#fed7aa", "#bbf7d0"])
+@pytest.mark.parametrize("container_id", ["smith_chart_plot", "fine_scan_chart"])
+def test_smith_plot_has_white_background(page, background, container_id):
+    page.evaluate(
+        """({background, containerId, data}) => {
+            const container = document.getElementById(containerId) || document.createElement('div');
+            container.id = containerId;
+            container.style.cssText = `width: 900px; background: ${background}`;
+            document.body.prepend(container);
+            window.updateLiveSvgChart(container, data);
+        }""",
+        {"background": background, "containerId": container_id, "data": smith_chart_data()},
+    )
+    coordinates = page.locator(f'#{container_id} svg[aria-label="Smith chart"]').evaluate(
+        """svg => {
+            const point = new DOMPoint(160, 90).matrixTransform(svg.getScreenCTM());
+            return [Math.round(point.x), Math.round(point.y)];
+        }"""
+    )
+    image = Image.open(BytesIO(page.screenshot())).convert("RGB")
+    assert image.getpixel(tuple(coordinates)) == (255, 255, 255)
+
+
+def test_download_progress_header_and_completion_backdrop(page):
+    page.set_content((ROOT / "resources/page_vna.html").read_text(encoding="utf-8"))
+    page.add_style_tag(path=str(ROOT / "resources/styles.css"))
+    page.evaluate(
+        """data => {
+            const dialog = document.getElementById('fine_scan_dialog');
+            dialog.classList.add('fine-scan-measuring', 'fine-scan-progress');
+            dialog.style.setProperty('--fine-scan-progress', '50%');
+            dialog.showModal();
+            window.updateLiveSvgChart(document.getElementById('fine_scan_chart'), data);
+        }""",
+        smith_chart_data(),
+    )
+    header = page.locator("#fine_scan_header").bounding_box()
+    chart = page.locator("#fine_scan_chart").bounding_box()
+    dialog = page.locator("#fine_scan_dialog").bounding_box()
+    assert header is not None and chart is not None and dialog is not None
+    assert header["y"] + header["height"] <= chart["y"]
+    assert page.locator("#fine_scan_progress").count() == 0
+
+    def pixel(image, x, y):
+        return image.getpixel((round(x), round(y)))
+
+    left = header["x"] + header["width"] * 0.25
+    right = header["x"] + header["width"] * 0.75
+    middle = header["y"] + header["height"] / 2
+    image = Image.open(BytesIO(page.screenshot())).convert("RGB")
+    assert pixel(image, left, middle) == (187, 247, 208)
+    assert pixel(image, right, middle) == (255, 255, 255)
+    assert pixel(image, chart["x"] + 2, chart["y"] + 2) == (255, 255, 255)
+    assert pixel(image, dialog["x"] + 5, dialog["y"] + 5) == (255, 255, 255)
+    assert pixel(image, 2, 2) != (187, 247, 208)
+
+    page.evaluate("document.getElementById('fine_scan_dialog').classList.remove('fine-scan-progress')")
+    image = Image.open(BytesIO(page.screenshot())).convert("RGB")
+    assert pixel(image, left, middle) == (255, 255, 255)
+    assert pixel(image, 2, 2) != (187, 247, 208)
+
+    page.evaluate(
+        """() => {
+            const dialog = document.getElementById('fine_scan_dialog');
+            dialog.classList.remove('fine-scan-progress');
+            dialog.classList.add('fine-scan-complete');
+        }"""
+    )
+    image = Image.open(BytesIO(page.screenshot())).convert("RGB")
+    assert pixel(image, left, middle) == (187, 247, 208)
+    assert pixel(image, right, middle) == (187, 247, 208)
+    assert pixel(image, chart["x"] + 2, chart["y"] + 2) == (255, 255, 255)
+    assert pixel(image, dialog["x"] + 5, dialog["y"] + 5) == (187, 247, 208)
+    assert pixel(image, 2, 2) == (187, 247, 208)
+
+    page.evaluate("document.getElementById('fine_scan_dialog').close()")
+    image = Image.open(BytesIO(page.screenshot())).convert("RGB")
+    assert pixel(image, 2, 2) != (187, 247, 208)
+
+
+def test_zoom_download_header_is_compact_and_filename_stays_on_same_line(page):
+    page.set_content((ROOT / "resources/page_vna.html").read_text(encoding="utf-8"))
+    page.add_style_tag(content="""
+        body { line-height: 1.5; }
+        p, h2 { margin: 0; }
+        .mt-1 { margin-top: 0.25rem; }
+        .mt-2 { margin-top: 0.5rem; }
+        .text-sm { font-size: 0.875rem; }
+        .flex { display: flex; }
+        .flex-wrap { flex-wrap: wrap; }
+        .items-center { align-items: center; }
+    """)
+    page.add_style_tag(path=str(ROOT / "resources/styles.css"))
+    page.evaluate("""() => {
+        const dialog = document.getElementById('fine_scan_dialog');
+        document.getElementById('fine_scan_filename_prefix').textContent =
+            '20261225_1019_zoom_14p0MHz_';
+        document.getElementById('fine_scan_status').textContent = 'Scanning segment 1 of 200';
+        dialog.classList.add('fine-scan-measuring');
+        dialog.showModal();
+    }""")
+    header = page.locator("#fine_scan_header")
+    fine_height = header.bounding_box()["height"]
+    fine_spacing = page.locator("#fine_scan_duration").evaluate(
+        "el => parseFloat(getComputedStyle(el).lineHeight)"
+    )
+    page.locator("#fine_scan_dialog").evaluate("el => el.classList.add('fine-scan-zoom')")
+    assert header.bounding_box()["height"] < fine_height - 10
+    zoom_spacing = page.locator("#fine_scan_duration").evaluate(
+        "el => parseFloat(getComputedStyle(el).lineHeight)"
+    )
+    assert zoom_spacing < fine_spacing
+
+    for width in (1200, 360):
+        page.set_viewport_size({"width": width, "height": 1000})
+        positions = page.locator("#fine_scan_filename_label").evaluate("""label => {
+            const range = document.createRange();
+            range.selectNodeContents(label.firstChild);
+            return {
+                textY: range.getBoundingClientRect().y,
+                prefixY: document.getElementById('fine_scan_filename_prefix').getBoundingClientRect().y,
+                clientWidth: document.getElementById('fine_scan_dialog').clientWidth,
+                scrollWidth: document.getElementById('fine_scan_dialog').scrollWidth
+            };
+        }""")
+        assert abs(positions["textY"] - positions["prefixY"]) < 2
+        assert positions["scrollWidth"] <= positions["clientWidth"]
+        page.locator("#fine_scan_filename").fill("antenna")
+        assert page.locator("#fine_scan_filename").input_value() == "antenna"
 
 
 def test_payload_matches_existing_resonance_metadata(results):
