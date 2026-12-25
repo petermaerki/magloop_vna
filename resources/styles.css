@@ -97,6 +97,8 @@ dialog#loading {
     cursor: not-allowed;
 }
 
+#download_vna_info:disabled,
+#fine_scan_open:disabled,
 #zoom_scan_open:disabled {
     color: #64748b;
     background-color: #e2e8f0;
@@ -106,9 +108,11 @@ dialog#loading {
 
 #prototype_vna:disabled + span,
 #prototype_demo:disabled + span,
+#prototype_vna_show:disabled + span,
 #prototype_short:disabled + span,
 #prototype_open:disabled + span,
-#prototype_load:disabled + span {
+#prototype_load:disabled + span,
+#s1p_download_label:has(~ #fine_scan_open:disabled) {
     color: #94a3b8;
 }
 

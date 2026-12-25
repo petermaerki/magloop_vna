@@ -46,6 +46,108 @@ def render(page, data):
     )
 
 
+def test_disabled_download_buttons_have_matching_grey_style(page):
+    page.set_content((ROOT / "resources/page_vna.html").read_text(encoding="utf-8"))
+    page.add_style_tag(path=str(ROOT / "resources/styles.css"))
+    for button_id in ("download_vna_info", "fine_scan_open", "zoom_scan_open"):
+        button = page.locator(f"#{button_id}")
+        assert button.is_visible()
+        assert button.is_disabled()
+        assert button.evaluate(
+            """el => {
+                const style = getComputedStyle(el);
+                return [style.color, style.backgroundColor, style.borderColor, style.cursor];
+            }"""
+        ) == ["rgb(100, 116, 139)", "rgb(226, 232, 240)", "rgb(203, 213, 225)", "not-allowed"]
+
+
+@pytest.mark.parametrize(
+    ("control", "label"),
+    [("#prototype_vna_show", "#prototype_vna_show_label span"),
+     ("#fine_scan_open", "#s1p_download_label")],
+)
+def test_disabled_control_labels_are_grey(page, control, label):
+    page.set_content((ROOT / "resources/page_vna.html").read_text(encoding="utf-8"))
+    page.add_style_tag(path=str(ROOT / "resources/styles.css"))
+    text = page.locator(label)
+    assert text.evaluate("el => getComputedStyle(el).color") == "rgb(148, 163, 184)"
+    page.locator(control).evaluate("el => el.disabled = false")
+    assert text.evaluate("el => getComputedStyle(el).color") != "rgb(148, 163, 184)"
+
+
+def test_status_output_is_inside_info(page):
+    page.set_content((ROOT / "resources/page_vna.html").read_text(encoding="utf-8"))
+    info = page.locator("details").filter(has=page.get_by_text("Info", exact=True))
+    for element_id in (
+        "serial_output", "sweep_error", "calibration_status",
+        "calibration_storage_status", "resonance_status",
+    ):
+        output = info.locator(f"#{element_id}")
+        assert output.count() == 1
+        assert not output.is_visible()
+        output.evaluate("(el, text) => el.textContent = text", element_id)
+    info.locator("summary").click()
+    for element_id in (
+        "serial_output", "sweep_error", "calibration_status",
+        "calibration_storage_status", "resonance_status",
+    ):
+        assert info.locator(f"#{element_id}").is_visible()
+        assert info.locator(f"#{element_id}").inner_text() == element_id
+
+
+def test_info_lines_have_uniform_typography_and_spacing(page):
+    page.set_content((ROOT / "resources/page_vna.html").read_text(encoding="utf-8"))
+    page.add_style_tag(content="""
+        .text-sm { font-size: 0.875rem; }
+        .leading-normal { line-height: 1.5; }
+        .mt-2 { margin-top: 0.5rem; }
+        .flex { display: flex; }
+        .gap-4 { gap: 1rem; }
+    """)
+    info = page.locator("details").filter(has=page.get_by_text("Info", exact=True))
+    info.locator("summary").click()
+    ids = (
+        "application_build", "scan_info", "serial_output", "calibration_status",
+        "calibration_storage_status", "resonance_status",
+    )
+    for element_id in ids:
+        info.locator(f"#{element_id}").evaluate("(el, text) => el.textContent = text", element_id)
+    lines = [
+        info.locator(f"#{element_id}").evaluate("""el => {
+            const style = getComputedStyle(el);
+            const rect = (el.id === 'serial_output' ? el.parentElement : el).getBoundingClientRect();
+            return {fontSize: style.fontSize, lineHeight: style.lineHeight, top: rect.top};
+        }""")
+        for element_id in ids
+    ]
+    assert len({line["fontSize"] for line in lines}) == 1
+    assert len({line["lineHeight"] for line in lines}) == 1
+    line_height = float(lines[0]["lineHeight"].removesuffix("px"))
+    for previous, current in zip(lines, lines[1:], strict=False):
+        assert current["top"] - previous["top"] == pytest.approx(line_height)
+
+
+def test_disclosure_spacing_is_consistent(page):
+    page.set_content((ROOT / "resources/page_vna.html").read_text(encoding="utf-8"))
+    page.add_style_tag(content=".mt-2 { margin-top: 0.5rem; } .mb-2 { margin-bottom: 0.5rem; }")
+    options, about, info = [
+        page.locator("details").filter(has=page.get_by_text(name, exact=True))
+        for name in ("Options", "About", "Info")
+    ]
+    assert page.locator("details > summary").all_inner_texts() == ["Options", "About", "Info"]
+    assert all(not section.evaluate("el => el.open") for section in (options, about, info))
+    for expand in (False, True):
+        if expand:
+            options.locator("summary").click()
+        options_box, about_box, info_box = (
+            section.bounding_box() for section in (options, about, info)
+        )
+        assert info_box and options_box and about_box
+        assert about_box["y"] - (options_box["y"] + options_box["height"]) == (
+            info_box["y"] - (about_box["y"] + about_box["height"])
+        ) == 8
+
+
 @pytest.mark.parametrize("background", ["#fed7aa", "#bbf7d0"])
 @pytest.mark.parametrize("container_id", ["smith_chart_plot", "fine_scan_chart"])
 def test_smith_plot_has_white_background(page, background, container_id):

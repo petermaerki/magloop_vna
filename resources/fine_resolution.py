@@ -1,6 +1,8 @@
 """Acquire and export a calibrated fine-resolution one-port sweep."""
 
 import asyncio
+import math
+import random
 from collections.abc import Callable
 
 import numpy as np
@@ -16,7 +18,25 @@ from resources.sol_calibration import SolCalibration, apply_sol
 from magloop_vna.vna import DeviceInfo, SweepResult, VnaDevice
 from magloop_vna.vna_scan_peter import FileDataSource
 
-ZOOM_AVERAGES = 10
+MIN_INNER_ZOOM_REPETITIONS = 5
+MAX_INNER_ZOOM_REPETITIONS = 100
+INNER_ZOOM_STANDARD_ERROR_LIMIT = 0.002
+OUTER_ZOOM_REPETITIONS = 3
+_INNER_SWEEP_PAUSE_MIN_S = 0.0
+_INNER_SWEEP_PAUSE_MAX_S = 0.020
+_INNER_QUALITY_CHECKS_REQUIRED = 2
+
+
+def _complex_standard_error_95(samples_by_frequency: list[list[complex]]) -> float:
+    sample_count = len(samples_by_frequency[0])
+    standard_errors = []
+    for samples in samples_by_frequency:
+        mean = sum(samples) / sample_count
+        squared_deviations = sum(abs(value - mean) ** 2 for value in samples)
+        standard_errors.append(
+            math.sqrt(squared_deviations / (sample_count * (sample_count - 1)))
+        )
+    return float(np.quantile(standard_errors, 0.95))
 
 
 class FineScanCancelled(Exception):
@@ -118,17 +138,40 @@ async def acquire_s1p_scan(
         raise ValueError("The outer zoom scan has no distinct points within the scan range.")
     measurement_segments = (*zoom_segments, *segments)
     completed_segments: dict[SweepSegment, tuple[tuple[int, ...], tuple[complex, ...]]] = {}
-    total = len(segments) + len(zoom_segments) * ZOOM_AVERAGES
+    zoom_repetition_limits = (
+        (MAX_INNER_ZOOM_REPETITIONS, OUTER_ZOOM_REPETITIONS)
+        if zoom_segments
+        else ()
+    )
+    total = len(segments) + sum(zoom_repetition_limits)
     completed = 0
+    actual_zoom_repetitions: list[int] = []
     for index, segment in enumerate(measurement_segments):
         expected = tuple(segment.start_hz + segment.step_hz * point for point in range(segment.points))
-        repetitions = ZOOM_AVERAGES if index < len(zoom_segments) else 1
+        repetitions = (
+            zoom_repetition_limits[index]
+            if index < len(zoom_segments)
+            else 1
+        )
         sums = [0j] * segment.points
+        samples = [[] for _ in range(segment.points)]
+        consecutive_quality_passes = 0
         for repetition in range(1, repetitions + 1):
             if cancelled():
                 raise FineScanCancelled()
             if not connected():
                 raise RuntimeError("VNA or calibration changed during the fine scan.")
+            if index == 0 and repetition > 1:
+                await asyncio.sleep(
+                    random.uniform(
+                        _INNER_SWEEP_PAUSE_MIN_S,
+                        _INNER_SWEEP_PAUSE_MAX_S,
+                    )
+                )
+                if cancelled():
+                    raise FineScanCancelled()
+                if not connected():
+                    raise RuntimeError("VNA or calibration changed during the fine scan.")
             progress(completed + 1, total, segment.start_hz)
             result = await device.sweep(
                 start_hz=expected[0], stop_hz=expected[-1], points=segment.points,
@@ -143,7 +186,12 @@ async def acquire_s1p_scan(
                 result.s11_raw if calibration is None
                 else apply_sol(calibration, CalibrationMeasurement(result.frequency_hz, result.s11_raw))
             )
-            sums = [total_value + value for total_value, value in zip(sums, corrected, strict=True)]
+            sums = [
+                total_value + value
+                for total_value, value in zip(sums, corrected, strict=True)
+            ]
+            for point_samples, value in zip(samples, corrected, strict=True):
+                point_samples.append(value)
             averaged = tuple(value / repetition for value in sums)
             completed += 1
             if zoom_segments and index == 1:
@@ -153,6 +201,18 @@ async def acquire_s1p_scan(
                 displayed_frequencies = expected
                 displayed_values = averaged
             on_segment(completed, total, displayed_frequencies, displayed_values)
+            if index == 0 and repetition >= MIN_INNER_ZOOM_REPETITIONS:
+                if (
+                    _complex_standard_error_95(samples)
+                    <= INNER_ZOOM_STANDARD_ERROR_LIMIT
+                ):
+                    consecutive_quality_passes += 1
+                    if consecutive_quality_passes >= _INNER_QUALITY_CHECKS_REQUIRED:
+                        break
+                else:
+                    consecutive_quality_passes = 0
+        if index < len(zoom_segments):
+            actual_zoom_repetitions.append(repetition)
         completed_segments[segment] = displayed_frequencies, displayed_values
     lines = [
         "! https://petermaerki.github.io/magloop_vna/",
@@ -164,10 +224,18 @@ async def acquire_s1p_scan(
     if zoom_segments:
         if isinstance(device, DemoS1pDevice):
             lines.append(
-                f"! Zoom scan: each linear sweep evaluated {ZOOM_AVERAGES} times from the same recording."
+                f"! Zoom scan: inner grid evaluated {actual_zoom_repetitions[0]} times and "
+                f"outer grid {OUTER_ZOOM_REPETITIONS} times from the same recording."
             )
         else:
-            lines.append(f"! Zoom scan: each linear sweep averaged {ZOOM_AVERAGES} times.")
+            lines.append(
+                f"! Zoom scan: inner grid measured {actual_zoom_repetitions[0]} times "
+                f"(5–{MAX_INNER_ZOOM_REPETITIONS} repetitions; 95th-percentile "
+                f"complex S11 standard error ≤{INNER_ZOOM_STANDARD_ERROR_LIMIT:g} "
+                "for two consecutive checks; 0–20 ms random pause); outer grid "
+                f"measured {OUTER_ZOOM_REPETITIONS} times; arithmetic mean of "
+                "SOL-corrected complex S11 used per frequency."
+            )
         for name, segment in zip(("Inner", "Outer"), zoom_segments, strict=True):
             stop_hz = segment.start_hz + segment.step_hz * (segment.points - 1)
             lines.append(

@@ -37,7 +37,10 @@ from resources.default import DIAGRAM_WIDTH_PX, TARGET_RESONANCE_MHZ
 from resources.fine_resolution import (
     DemoS1pDevice,
     FineScanCancelled,
-    ZOOM_AVERAGES,
+    INNER_ZOOM_STANDARD_ERROR_LIMIT,
+    MAX_INNER_ZOOM_REPETITIONS,
+    MIN_INNER_ZOOM_REPETITIONS,
+    OUTER_ZOOM_REPETITIONS,
     acquire_s1p_scan,
     s1p_filename,
     validate_fine_calibration,
@@ -345,15 +348,24 @@ def update_prototype_standard_controls() -> None:
     connected = vna_connection_active()
     demo = demo_mode_active()
     measurements = active_calibration_measurements()
+    highlight_source_choices = (
+        not connected and not demo and not connection_in_progress
+    )
+    for label_id in ("connect_label", "demo_label"):
+        document.getElementById(label_id).classList.toggle(
+            "bg-yellow-300", highlight_source_choices
+        )
     document.getElementById("prototype_vna").checked = connected
     document.getElementById("prototype_vna").disabled = (
         not previous_port_lookup_ready or prototype_dialog_busy or connection_in_progress or demo
     )
     document.getElementById("prototype_demo").checked = demo
     document.getElementById("prototype_demo").disabled = prototype_dialog_busy or connection_in_progress or connected
-    document.getElementById("prototype_vna_show_label").hidden = not connected
+    document.getElementById("prototype_vna_show_label").hidden = False
+    vna_info_toggle = document.getElementById("prototype_vna_show")
+    vna_info_toggle.disabled = not connected
     document.getElementById("prototype_vna_info").hidden = (
-        not connected or not document.getElementById("prototype_vna_show").checked
+        not connected or not vna_info_toggle.checked
     )
     document.getElementById("calibration_controls").disabled = not sweep_source_available()
     enabled = sweep_source_available() and not prototype_dialog_busy
@@ -368,21 +380,23 @@ def update_prototype_standard_controls() -> None:
     document.getElementById("calibration_clear").disabled = prototype_dialog_busy or connection_in_progress or demo
     document.getElementById("calibration_text").readOnly = demo or calibration_clear_in_progress
     download_button = document.getElementById("download_vna_info")
-    download_button.hidden = vna_diagnostic_report is None
+    download_button.hidden = False
     download_button.disabled = vna_diagnostic_report is None
-    s1p_download_visible = (
-        (demo or (connected and vna_device is not None)) and not connection_in_progress
+    s1p_download_available = demo or (connected and vna_device is not None)
+    document.getElementById("s1p_download_label").hidden = False
+    s1p_scan_enabled = (
+        s1p_download_available
+        and not prototype_dialog_busy
+        and not connection_in_progress
+        and sweep_running
+        and zoom_scan_parameters() is not None
     )
-    document.getElementById("s1p_download_label").hidden = not s1p_download_visible
     fine_scan_button = document.getElementById("fine_scan_open")
-    fine_scan_button.hidden = not s1p_download_visible
-    fine_scan_button.disabled = prototype_dialog_busy or connection_in_progress
+    fine_scan_button.hidden = False
+    fine_scan_button.disabled = not s1p_scan_enabled
     zoom_scan_button = document.getElementById("zoom_scan_open")
-    zoom_scan_button.hidden = not s1p_download_visible
-    zoom_scan_button.disabled = (
-        prototype_dialog_busy or connection_in_progress
-        or not sweep_running or zoom_scan_parameters() is None
-    )
+    zoom_scan_button.hidden = False
+    zoom_scan_button.disabled = not s1p_scan_enabled
 
 
 @when("change", "#prototype_demo")
@@ -1591,13 +1605,15 @@ async def open_zoom_scan_dialog(event) -> None:
     fine_scan_mode = "zoom"
     document.getElementById("fine_scan_title").innerText = "Download zoom.s1p"
     document.getElementById("fine_scan_duration").innerText = (
-        f"Demo: each zoom region is evaluated {ZOOM_AVERAGES} times from the same recording."
+        f"Demo: inner {MIN_INNER_ZOOM_REPETITIONS}–{MAX_INNER_ZOOM_REPETITIONS}; "
+        f"outer {OUTER_ZOOM_REPETITIONS} evaluations."
         if demo_mode_active()
-        else f"Each zoom region is measured {ZOOM_AVERAGES} times. Duration depends on the VNA."
+        else f"Inner {MIN_INNER_ZOOM_REPETITIONS}–{MAX_INNER_ZOOM_REPETITIONS} "
+        f"sweeps (SE ≤{INNER_ZOOM_STANDARD_ERROR_LIMIT:g} at 95% twice); "
+        f"outer {OUTER_ZOOM_REPETITIONS}."
     )
     document.getElementById("fine_scan_description").innerText = (
-        "Up to about 300 coarse points over 1.3–60 MHz and zoom regions within "
-        "±2 and ±12 Bint of the current resonance."
+        "Up to 300 coarse points (1.3–60 MHz); zoom ±2/±12 Bint."
     )
     await _open_fine_scan_dialog()
 
@@ -1807,13 +1823,8 @@ async def measure_s1p_scan(
         comments += (f"Demo source recording: {DEMO_S1P}",)
 
     def show_progress(current: int, total: int, start_hz: int) -> None:
-        detail = ""
-        if zoom_segments and current <= len(zoom_segments) * ZOOM_AVERAGES:
-            region = "inner" if current <= ZOOM_AVERAGES else "outer"
-            repetition = (current - 1) % ZOOM_AVERAGES + 1
-            detail = f" ({region} zoom {repetition}/{ZOOM_AVERAGES})"
         status.innerText = (
-            f"Scanning segment {current} of {total}{detail}: {start_hz / 1e6:.6f} MHz..."
+            f"Scanning sweep {current} of up to {total}: {start_hz / 1e6:.6f} MHz..."
         )
 
     return await acquire_s1p_scan(
@@ -1848,6 +1859,7 @@ async def start_fine_scan() -> None:
         document.getElementById("fine_scan_save").disabled = False
         status.innerText = "Scan complete. Review the result and save or cancel."
         dialog = document.getElementById("fine_scan_dialog")
+        dialog.style.setProperty("--fine-scan-progress", "100.0000%")
         dialog.classList.remove("fine-scan-progress")
         dialog.classList.add("fine-scan-complete")
     except FineScanCancelled:

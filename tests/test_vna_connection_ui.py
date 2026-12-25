@@ -159,7 +159,8 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
         element("prototype_dialog").close.assert_not_called()
         assert element("prototype_vna").disabled
         assert element("prototype_short").disabled
-        assert element("fine_scan_open").hidden
+        assert not element("fine_scan_open").hidden
+        assert element("fine_scan_open").disabled
         identity_ready.set()
         await initializing.wait()
         element("prototype_dialog").close.assert_not_called()
@@ -173,6 +174,7 @@ def test_direct_connection_waits_for_device_identity_and_sweep_initialization(
         assert module.active_connection_number == 1
         assert not element("prototype_vna_show_label").hidden
         assert not element("fine_scan_open").hidden
+        assert element("fine_scan_open").disabled
         assert not element("prototype_short").disabled
         assert "FW: 1.2.3. SN: test-vna." in element("serial_device_info").innerText
         assert module.vna_diagnostic_report["support_status"]["protocol_implemented"]
@@ -783,64 +785,118 @@ def test_direct_connection_reports_unexpected_errors_and_unlocks_controls(
     element("prototype_dialog").showModal.assert_not_called()
 
 
-def test_vna_info_button_is_hidden_until_a_connection_attempt(ui) -> None:
+def test_vna_info_button_is_disabled_until_a_connection_attempt(ui) -> None:
     module, element = ui
     button = element("download_vna_info")
 
     module.update_prototype_standard_controls()
-    assert button.hidden
+    assert not button.hidden
+    assert button.disabled
 
     module._start_vna_diagnostics()
     assert not button.hidden
     assert not button.disabled
 
 
-def test_s1p_button_is_visible_with_connected_vna_or_demo(ui) -> None:
+def test_vna_info_checkbox_stays_visible_and_disables_without_connection(ui) -> None:
+    module, element = ui
+    label = element("prototype_vna_show_label")
+    toggle = element("prototype_vna_show")
+    info = element("prototype_vna_info")
+
+    module.update_prototype_standard_controls()
+    assert not label.hidden
+    assert toggle.disabled
+    assert info.hidden
+
+    module.web_serial = object()
+    module.update_prototype_standard_controls()
+    assert not label.hidden
+    assert not toggle.disabled
+    assert info.hidden
+
+    toggle.checked = True
+    module.update_prototype_standard_controls()
+    assert not info.hidden
+
+
+def test_s1p_buttons_stay_visible_and_disable_without_a_source(ui) -> None:
     module, element = ui
     button = element("fine_scan_open")
     zoom_button = element("zoom_scan_open")
     download_label = element("s1p_download_label")
 
     module.update_prototype_standard_controls()
-    assert button.hidden
-    assert zoom_button.hidden
-    assert download_label.hidden
+    assert not button.hidden
+    assert not zoom_button.hidden
+    assert not download_label.hidden
+    assert button.disabled
+    assert zoom_button.disabled
     module.demo_source = object()
     module.update_prototype_standard_controls()
     assert not button.hidden
     assert not zoom_button.hidden
+    assert button.disabled
     assert zoom_button.disabled
     assert not download_label.hidden
     module.demo_source = None
     module.web_serial = object()
     module.update_prototype_standard_controls()
-    assert button.hidden
+    assert not button.hidden
+    assert button.disabled
     module.vna_device = object()
     module.connection_in_progress = True
     module.update_prototype_standard_controls()
-    assert button.hidden
+    assert not button.hidden
+    assert button.disabled
     module.connection_in_progress = False
     module.update_prototype_standard_controls()
     assert not button.hidden
     assert not zoom_button.hidden
+    assert button.disabled
     assert zoom_button.disabled
     assert not download_label.hidden
     module.web_serial = None
     module.update_prototype_standard_controls()
-    assert button.hidden
-    assert zoom_button.hidden
-    assert download_label.hidden
+    assert not button.hidden
+    assert not zoom_button.hidden
+    assert button.disabled
+    assert zoom_button.disabled
+    assert not download_label.hidden
+
+
+def test_connect_and_demo_labels_highlight_when_no_source_is_selected(ui) -> None:
+    module, element = ui
+    connect_label = element("connect_label")
+    demo_label = element("demo_label")
+
+    module.update_prototype_standard_controls()
+    connect_label.classList.toggle.assert_called_with("bg-yellow-300", True)
+    demo_label.classList.toggle.assert_called_with("bg-yellow-300", True)
+
+    module.demo_source = object()
+    module.update_prototype_standard_controls()
+    connect_label.classList.toggle.assert_called_with("bg-yellow-300", False)
+    demo_label.classList.toggle.assert_called_with("bg-yellow-300", False)
+
+    module.demo_source = None
+    module.connection_in_progress = True
+    module.update_prototype_standard_controls()
+    connect_label.classList.toggle.assert_called_with("bg-yellow-300", False)
+    demo_label.classList.toggle.assert_called_with("bg-yellow-300", False)
 
 
 def test_zoom_s1p_button_requires_a_valid_good_scan(ui) -> None:
     module, element = ui
     button = element("zoom_scan_open")
+    fine_button = element("fine_scan_open")
     module.web_serial = object()
     module.vna_device = object()
     module.resonance_search = SimpleNamespace(state=ScanState.GOOD_SCAN)
     module.update_prototype_standard_controls()
     assert not button.hidden
     assert button.disabled
+    assert fine_button.disabled
 
     result = SimpleNamespace(
         state_before=ScanState.GOOD_SCAN, state_after=ScanState.GOOD_SCAN,
@@ -849,21 +905,25 @@ def test_zoom_s1p_button_requires_a_valid_good_scan(ui) -> None:
     module.publish_resonance_result(result)
     assert not button.hidden
     assert button.disabled
+    assert fine_button.disabled
 
     element("search_resonance").checked = True
     module.sweep_running = True
     module.update_prototype_standard_controls()
     assert not button.disabled
+    assert not fine_button.disabled
 
     module.sweep_running = False
     module.update_prototype_standard_controls()
     assert button.disabled
+    assert fine_button.disabled
 
     result.state_after = ScanState.INITIAL_SCAN
     module.resonance_search.state = ScanState.INITIAL_SCAN
     module.publish_resonance_result(result)
     assert not button.hidden
     assert button.disabled
+    assert fine_button.disabled
 
 
 def test_vna_info_download_includes_diagnostics_without_measurement_data(ui, monkeypatch) -> None:

@@ -5,11 +5,15 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from resources import fine_resolution
 from resources.calibration_sweep import CalibrationMeasurement, SweepSegment
 from resources.fine_resolution import (
     DemoS1pDevice,
     FineScanCancelled,
-    ZOOM_AVERAGES,
+    INNER_ZOOM_STANDARD_ERROR_LIMIT,
+    MAX_INNER_ZOOM_REPETITIONS,
+    MIN_INNER_ZOOM_REPETITIONS,
+    OUTER_ZOOM_REPETITIONS,
     acquire_fine_scan,
     acquire_s1p_scan,
     s1p_filename,
@@ -172,7 +176,12 @@ def test_zoom_scan_merges_two_grids_with_safe_spacing(tmp_path, f_res_hz, suppor
         "! https://petermaerki.github.io/magloop_vna/\n"
         "! Download zoom.s1p\n"
         "! SOL-corrected S11.\n"
-        f"! Zoom scan: each linear sweep averaged {ZOOM_AVERAGES} times.\n"
+        f"! Zoom scan: inner grid measured {MIN_INNER_ZOOM_REPETITIONS + 1} times "
+        f"(5–{MAX_INNER_ZOOM_REPETITIONS} repetitions; 95th-percentile "
+        f"complex S11 standard error ≤{INNER_ZOOM_STANDARD_ERROR_LIMIT:g} "
+        "for two consecutive checks; 0–20 ms random pause); outer grid "
+        f"measured {OUTER_ZOOM_REPETITIONS} times; arithmetic mean of "
+        "SOL-corrected complex S11 used per frequency.\n"
         f"! Inner sweep: {inner.start_hz} to {inner_frequencies[-1]} Hz, {inner.points} points.\n"
         f"! Outer sweep: {outer.start_hz} to {outer_frequencies[-1]} Hz, {outer.points} points.\n"
         f"! Coarse scan: {len(segments)} linear sweeps; overlapping points omitted.\n"
@@ -185,7 +194,9 @@ def test_zoom_scan_merges_two_grids_with_safe_spacing(tmp_path, f_res_hz, suppor
         ) in data
     assert "! VNA info: test 1 2 3 \\xe9\n# HZ S RI R 50\n" in data
     assert list(saved_frequencies) == expected
-    assert len(device.calls) == len(segments) + 2 * ZOOM_AVERAGES
+    assert len(device.calls) == (
+        len(segments) + MIN_INNER_ZOOM_REPETITIONS + 1 + OUTER_ZOOM_REPETITIONS
+    )
     np.testing.assert_allclose(values, 0.2 + 0.1j)
 
 
@@ -204,12 +215,16 @@ def test_zoom_scan_averages_corrected_complex_values_at_each_frequency(tmp_path)
         (100_000, 100_000_000),
         (0.1 + 0j,) * 2, (0.6 + 0.2j,) * 2, (0.5 + 0j,) * 2,
     )
-
     async def varying_sweep(*, start_hz, stop_hz, points):
         device.calls.append((start_hz, stop_hz, points))
         frequencies = tuple(start_hz + i * (stop_hz - start_hz) // (points - 1) for i in range(points))
         count = len(corrected_scans.get(start_hz, ())) + 1
-        raw = tuple(0.15 + 0.01 * count + (0.015 * i - 0.004 * count) * 1j for i in range(points))
+        outlier = 1.2 - 0.9j if count == 2 else 0j
+        raw = tuple(
+            0.15 + 0.01 * count + outlier
+            + (0.015 * i - 0.004 * count) * 1j
+            for i in range(points)
+        )
         if start_hz in corrected_scans:
             corrected_scans[start_hz].append(apply_sol(sol, CalibrationMeasurement(frequencies, raw)))
         return SweepResult(frequencies, raw)
@@ -224,23 +239,57 @@ def test_zoom_scan_averages_corrected_complex_values_at_each_frequency(tmp_path)
     path = tmp_path / "averaged.s1p"
     path.write_text(data, encoding="utf-8")
     frequencies, values = parse_s1p(path)
-    assert len(device.calls) == len(segments) + 2 * ZOOM_AVERAGES
+    assert len(device.calls) == (
+        len(segments) + MAX_INNER_ZOOM_REPETITIONS + OUTER_ZOOM_REPETITIONS
+    )
     assert [call[0] for call in device.calls] == [
-        *([inner.start_hz] * ZOOM_AVERAGES), *([outer.start_hz] * ZOOM_AVERAGES),
+        *([inner.start_hz] * MAX_INNER_ZOOM_REPETITIONS),
+        *([outer.start_hz] * OUTER_ZOOM_REPETITIONS),
         segments[0].start_hz, segments[1].start_hz,
     ]
     by_frequency = dict(zip(frequencies, values, strict=True))
     for segment in (inner, outer):
-        mean = np.mean(corrected_scans[segment.start_hz], axis=0)
+        averaged_values = np.mean(corrected_scans[segment.start_hz], axis=0)
         indexes = range(3) if segment == inner else (0, 2)
         for index in indexes:
-            assert by_frequency[segment.start_hz + index * segment.step_hz] == pytest.approx(mean[index])
-        first = 0 if segment == inner else ZOOM_AVERAGES
-        for repetition, callback in enumerate(callbacks[first:first + ZOOM_AVERAGES], start=1):
-            expected = np.mean(corrected_scans[segment.start_hz][:repetition], axis=0)
+            assert by_frequency[segment.start_hz + index * segment.step_hz] == pytest.approx(averaged_values[index])
+        first = 0 if segment == inner else MAX_INNER_ZOOM_REPETITIONS
+        repetitions = (
+            MAX_INNER_ZOOM_REPETITIONS if segment == inner else OUTER_ZOOM_REPETITIONS
+        )
+        for repetition, callback in enumerate(callbacks[first:first + repetitions], start=1):
+            expected = np.mean(
+                corrected_scans[segment.start_hz][:repetition], axis=0
+            )
             np.testing.assert_allclose(callback[3], expected[list(indexes)])
     assert [item[0] for item in progress] == list(range(1, len(device.calls) + 1))
     assert all(item[1] == len(device.calls) for item in progress + callbacks)
+
+
+def test_zoom_inner_repeats_have_randomized_pauses(monkeypatch) -> None:
+    device = Device()
+    pauses = []
+
+    async def record_pause(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr(fine_resolution.asyncio, "sleep", record_pause)
+    asyncio.run(acquire_s1p_scan(
+        device,
+        calibration(),
+        (),
+        zoom_segments=(
+            SweepSegment(14_000_000, 1000, 3),
+            SweepSegment(13_990_000, 10_000, 3),
+        ),
+        progress=lambda *_: None,
+        on_segment=lambda *_: None,
+        cancelled=lambda: False,
+        connected=lambda: True,
+    ))
+
+    assert len(pauses) == MIN_INNER_ZOOM_REPETITIONS
+    assert all(0.0 <= pause <= 0.020 for pause in pauses)
 
 
 @pytest.mark.parametrize("failure", ["cancel", "grid"])
@@ -255,7 +304,8 @@ def test_zoom_scan_stops_if_repeated_sweep_is_cancelled_or_has_wrong_grid(failur
         result = await sweep(**kwargs)
         if failure == "grid" and len(device.calls) == stop_at:
             return SweepResult(tuple(f + 1 for f in result.frequency_hz), result.s11_raw)
-        return result
+        value = 0.2 + (len(device.calls) % 2) * 0.1 + 0.05j
+        return SweepResult(result.frequency_hz, (value,) * kwargs["points"])
 
     device.sweep = interrupted_sweep
     exception = FineScanCancelled if failure == "cancel" else ValueError
@@ -506,7 +556,10 @@ def test_demo_download_uses_recorded_calibrated_values(ui, monkeypatch, tmp_path
     assert f"! Demo source recording: {module.DEMO_S1P}\n" in data
     assert "! VNA info: Demo VNA\n" in data
     if mode == "zoom":
-        assert "! Zoom scan: each linear sweep evaluated 10 times from the same recording.\n" in data
+        assert (
+            f"! Zoom scan: inner grid evaluated {MIN_INNER_ZOOM_REPETITIONS + 1} times and "
+            f"outer grid {OUTER_ZOOM_REPETITIONS} times from the same recording.\n"
+        ) in data
     path = tmp_path / "demo.s1p"
     path.write_text(data, encoding="utf-8")
     frequencies, values = parse_s1p(path)
@@ -805,7 +858,7 @@ def test_zoom_button_downloads_scan_from_current_good_scan(ui, tmp_path, monkeyp
     asyncio.run(module.open_zoom_scan_dialog(None))
     assert module.fine_scan_mode == "zoom"
     assert element("fine_scan_title").innerText == "Download zoom.s1p"
-    assert "±2 and ±12 Bint" in element("fine_scan_description").innerText
+    assert "zoom ±2/±12 Bint" in element("fine_scan_description").innerText
     module.window.calibrationFiles.saveS1p.assert_not_called()
     schedule.assert_not_called()
     assert module.fine_scan_active
@@ -839,28 +892,31 @@ def test_zoom_button_downloads_scan_from_current_good_scan(ui, tmp_path, monkeyp
     assert device.calls == [
         (segment.start_hz, segment.start_hz + segment.step_hz * (segment.points - 1), segment.points)
         for segment in (inner, outer, *expected_segments)
-        for _ in range(ZOOM_AVERAGES if segment in (inner, outer) else 1)
-    ]
-    for offset, region in ((0, "inner"), (ZOOM_AVERAGES, "outer")):
-        assert all(
-            f"({region} zoom {i}/{ZOOM_AVERAGES})" in statuses[offset + i - 1]
-            for i in range(1, ZOOM_AVERAGES + 1)
+        for _ in range(
+            MAX_INNER_ZOOM_REPETITIONS if segment == inner
+            else OUTER_ZOOM_REPETITIONS if segment == outer
+            else 1
         )
+    ]
+    assert len(statuses) == len(device.calls)
+    assert all(status.startswith("Scanning sweep ") for status in statuses)
     chart_calls = module.smith_chart_data.call_args_list
     assert len(chart_calls) == len(device.calls)
     for call in chart_calls:
         displayed_frequencies = call.kwargs["frequencies_hz"]
         assert all(a < b for a, b in zip(displayed_frequencies, displayed_frequencies[1:], strict=False))
-    for repetition, call in enumerate(chart_calls[:ZOOM_AVERAGES], start=1):
+    for repetition, call in enumerate(chart_calls[:MAX_INNER_ZOOM_REPETITIONS], start=1):
         assert call.kwargs["frequencies_hz"] == inner_frequencies
-        mean_count = (repetition + 1) / 2
-        expected = 0.2 + 0.02 * mean_count + (0.1 - 0.01 * mean_count) * 1j
+        mean_position = (repetition + 1) / 2
+        expected = 0.2 + 0.02 * mean_position + (0.1 - 0.01 * mean_position) * 1j
         np.testing.assert_allclose(call.args[0], expected)
-    for repetition, call in enumerate(chart_calls[ZOOM_AVERAGES:2 * ZOOM_AVERAGES], start=1):
+    outer_start = MAX_INNER_ZOOM_REPETITIONS
+    outer_stop = outer_start + OUTER_ZOOM_REPETITIONS
+    for repetition, call in enumerate(chart_calls[outer_start:outer_stop], start=1):
         assert call.kwargs["frequencies_hz"] == tuple(sorted((*inner_frequencies, *outer_frequencies)))
         displayed = dict(zip(call.kwargs["frequencies_hz"], call.args[0], strict=True))
-        mean_count = (repetition + 1) / 2
-        expected = 0.2 + 0.02 * mean_count + (0.1 - 0.01 * mean_count) * 1j
+        mean_position = (repetition + 1) / 2
+        expected = 0.2 + 0.02 * mean_position + (0.1 - 0.01 * mean_position) * 1j
         np.testing.assert_allclose([displayed[f] for f in outer_frequencies], expected)
     assert chart_calls[-1].kwargs["frequencies_hz"] == expected_frequencies
     np.testing.assert_allclose(values, chart_calls[-1].args[0])
@@ -987,7 +1043,7 @@ def test_cancelling_inflight_fine_scan_resumes_without_download(ui, monkeypatch)
         task = asyncio.create_task(module.open_fine_scan_dialog(None))
         await started.wait()
         assert element("fine_scan_status").innerText == (
-            "Scanning segment 1 of 200: 1.300000 MHz..."
+            "Scanning sweep 1 of up to 200: 1.300000 MHz..."
         )
         assert element("fine_scan_chart").innerHTML == ""
         assert element("fine_scan_save").disabled
